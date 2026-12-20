@@ -1,230 +1,109 @@
 import { useEffect, useState } from "react";
-import { useFinanceStore } from "../store/useFinanceStore";
+import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer } from "recharts";
+import { PieChart as PieIcon } from "lucide-react";
 import { getAccounts } from "../services/accountService";
 import { getTransactions } from "../services/transactionService";
-import {
-  getPlans,
-  getPlanTransactions,
-} from "../services/planService";
+import { getPlans, getPlanTransactions } from "../services/planService";
+import { calculateBalance } from "../utils/calculations";
+import { useFinanceStore } from "../store/useFinanceStore";
+import Monogram from "../components/ui/Monogram";
+import { Card, EmptyState, PageHeader, Stagger } from "../components/ui/primitives";
+import { formatINR } from "../components/ui/format";
 
-import {
-  PieChart,
-  Pie,
-  Cell,
-  Tooltip,
-  ResponsiveContainer,
-} from "recharts";
+const COLORS = ["#a78bfa", "#818cf8", "#38bdf8", "#f472b6", "#fbbf24", "#fb7185", "#2dd4bf"];
+const FREE_COLOR = "#34d399";
 
-import { ArrowLeft, Landmark } from "lucide-react";
-
-const COLORS = [
-  "#8b5cf6",
-  "#6366f1",
-  "#22c55e",
-  "#f59e0b",
-  "#ef4444",
-  "#3b82f6",
-  "#14b8a6",
-];
+type Slice = { name: string; value: number };
+type BankSummary = { id: string; bankName: string; total: number; free: number; pieData: Slice[] };
 
 export default function PlannerAnalytics() {
-  const setPage = useFinanceStore((s) => s.setPage);
-
-  const [bankData, setBankData] = useState<any[]>([]);
+  const [bankData, setBankData] = useState<BankSummary[]>([]);
+  const refreshKey = useFinanceStore((s) => s.refreshKey);
 
   useEffect(() => {
     const load = async () => {
-      const accounts = await getAccounts();
-      const txns = await getTransactions();
-      const plans = await getPlans();
-
-      const bankBalance: Record<string, number> = {};
-
-      txns.forEach((t: any) => {
-        if (!t.bankAccountId) return;
-
-        if (!bankBalance[t.bankAccountId])
-          bankBalance[t.bankAccountId] = 0;
-
-        if (t.type === "INCOME")
-          bankBalance[t.bankAccountId] += t.amount;
-
-        if (t.type === "EXPENSE")
-          bankBalance[t.bankAccountId] -= t.amount;
-
-        if (t.type === "TRANSFER") {
-          bankBalance[t.bankAccountId] -= t.amount;
-
-          if (t.toBankAccountId) {
-            bankBalance[t.toBankAccountId] =
-              (bankBalance[t.toBankAccountId] || 0) +
-              t.amount;
-          }
-        }
-
-        // if (t.type === "FD_BOOKED") {
-        //   bankBalance[t.bankAccountId] -= t.amount;
-        // }
-      });
-
+      const [accounts, txns, plans] = await Promise.all([getAccounts(), getTransactions(), getPlans()]);
+      const bankBalance: Record<string, number> = Object.fromEntries(accounts.map((account) => [account.id, calculateBalance(txns, account.id)]));
       const planMap: Record<string, Record<string, number>> = {};
 
-      for (const p of plans) {
-        const txns = await getPlanTransactions(p.id);
-
-        txns.forEach((t) => {
-          if (!planMap[t.bankAccountId])
-            planMap[t.bankAccountId] = {};
-
-          if (!planMap[t.bankAccountId][p.title])
-            planMap[t.bankAccountId][p.title] = 0;
-
-          if (t.type === "SAVE")
-            planMap[t.bankAccountId][p.title] += t.amount;
-          else planMap[t.bankAccountId][p.title] -= t.amount;
+      for (const p of plans.filter((plan) => plan.status === "ACTIVE" || plan.status === "POSTPONED" || !plan.status)) {
+        const planTxns = await getPlanTransactions(p.id);
+        planTxns.forEach((t) => {
+          planMap[t.bankAccountId] ??= {};
+          planMap[t.bankAccountId][p.title] = (planMap[t.bankAccountId][p.title] ?? 0) + (t.type === "SAVE" ? t.amount : -t.amount);
         });
       }
 
-      const result = accounts.map((acc) => {
-        const totalBank = bankBalance[acc.id] || 0;
-
-        const goals = planMap[acc.id] || {};
-
-        const totalAllocated = Object.values(goals).reduce(
-          (a, b) => a + b,
-          0
-        );
-
-        const freeCash = totalBank - totalAllocated;
-
-        const pieData = [
-          ...Object.entries(goals).map(([key, val]) => ({
-            name: key,
-            value: val,
-          })),
-          {
-            name: "Free Cash",
-            value: freeCash,
-          },
-        ].filter((d) => d.value > 0);
-
-        return {
-          bankName: acc.name,
-          total: totalBank,
-          pieData,
-        };
-      });
-
-      setBankData(result);
+      setBankData(
+        accounts.map((acc) => {
+          const totalBank = bankBalance[acc.id] || 0;
+          const goals = planMap[acc.id] || {};
+          const totalAllocated = Object.values(goals).reduce((a, b) => a + b, 0);
+          const freeCash = totalBank - totalAllocated;
+          const pieData = [...Object.entries(goals).map(([name, value]) => ({ name, value })), { name: "Free Cash", value: freeCash }].filter((d) => d.value > 0);
+          return { id: acc.id, bankName: acc.name, total: totalBank, free: freeCash, pieData };
+        }),
+      );
     };
-
-    load();
-  }, []);
+    void load();
+  }, [refreshKey]);
 
   return (
-    <div className="p-4 space-y-6 pb-24">
-      {/* 🔥 PREMIUM HEADER */}
-      <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-semibold">
-          <span className="bg-gradient-to-r from-purple-400 to-blue-500 bg-clip-text text-transparent">
-            Analytics
-          </span>
-        </h1>
+    <Stagger className="space-y-5">
+      <PageHeader back="planner" eyebrow="Goals" title="Insights" subtitle="How each bank balance is split between goals and free cash" />
 
-        <button
-          onClick={() => setPage("planner")}
-          className="p-2 rounded-lg bg-zinc-900 border border-zinc-700 hover:bg-zinc-800 transition"
-        >
-          <ArrowLeft size={18} />
-        </button>
-      </div>
-
-      {/* 🔥 BANK CARDS */}
-      {bankData.map((bank, idx) => (
-        <div
-          key={idx}
-          className="p-5 rounded-2xl bg-gradient-to-br from-zinc-900 to-zinc-800 border border-zinc-700 shadow-lg space-y-4"
-        >
-          {/* 🏦 HEADER */}
-          <div className="flex justify-between items-center">
-            <div className="flex items-center gap-2">
-              <Landmark size={18} className="text-zinc-400" />
-              <h2 className="font-semibold text-lg">
-                {bank.bankName}
-              </h2>
+      {bankData.map((bank) => {
+        const colorFor = (name: string, index: number) => (name === "Free Cash" ? FREE_COLOR : COLORS[index % COLORS.length]);
+        return (
+          <Card key={bank.id} className="space-y-4">
+            <div className="flex items-center gap-3">
+              <Monogram name={bank.bankName} />
+              <div className="min-w-0 flex-1">
+                <p className="truncate font-semibold">{bank.bankName}</p>
+                <p className="num text-xs text-zinc-500">{formatINR(bank.total)}</p>
+              </div>
             </div>
 
-            <p className="text-sm text-zinc-400">
-              ₹{bank.total.toLocaleString()}
-            </p>
-          </div>
-
-          {/* 🥧 PIE CHART */}
-          <div className="w-full h-52 flex items-center justify-center">
-            <ResponsiveContainer>
-              <PieChart>
-                <Pie
-                  data={bank.pieData}
-                  dataKey="value"
-                  nameKey="name"
-                  cx="50%"
-                  cy="50%"
-                  outerRadius={80}
-                  innerRadius={55}
-                  paddingAngle={3}
-                  isAnimationActive={true}
-                >
-                  {bank.pieData.map((entry: any, index: number) => (
-                    <Cell
-                      key={index}
-                      fill={COLORS[index % COLORS.length]}
-                    />
-                  ))}
-                </Pie>
-
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: "#18181b",
-                    border: "1px solid #27272a",
-                    borderRadius: "8px",
-                    color: "#fff",
-                  }}
-                  formatter={(value: any) =>
-                    `₹${Number(value).toLocaleString()}`
-                  }
-                />
-              </PieChart>
-            </ResponsiveContainer>
-          </div>
-
-          {/* 📊 LEGEND */}
-          <div className="space-y-2">
-            {bank.pieData.map((item: any, i: number) => (
-              <div
-                key={i}
-                className="flex justify-between items-center text-sm"
-              >
-                <div className="flex items-center gap-2">
-                  <span
-                    className="w-2.5 h-2.5 rounded-full"
-                    style={{
-                      backgroundColor:
-                        COLORS[i % COLORS.length],
-                    }}
+            <div className="relative h-56 w-full">
+              <ResponsiveContainer>
+                <PieChart>
+                  <Pie data={bank.pieData} dataKey="value" nameKey="name" cx="50%" cy="50%" outerRadius={92} innerRadius={68} paddingAngle={3} cornerRadius={8} stroke="none" isAnimationActive animationDuration={1100}>
+                    {bank.pieData.map((slice, index) => (
+                      <Cell key={slice.name} fill={colorFor(slice.name, index)} />
+                    ))}
+                  </Pie>
+                  <Tooltip
+                    contentStyle={{ backgroundColor: "rgba(15,15,22,0.95)", border: "1px solid rgba(255,255,255,0.08)", borderRadius: 14, color: "#fff", backdropFilter: "blur(12px)" }}
+                    itemStyle={{ color: "#fff" }}
+                    formatter={(value) => formatINR(Number(value))}
                   />
-                  <span className="text-zinc-300">
-                    {item.name}
-                  </span>
+                </PieChart>
+              </ResponsiveContainer>
+              <div className="pointer-events-none absolute inset-0 grid place-items-center">
+                <div className="text-center">
+                  <p className="text-[10px] uppercase tracking-[0.16em] text-zinc-500">Free to spend</p>
+                  <p className={`num mt-1 text-xl font-semibold ${bank.free < 0 ? "text-rose-300" : "text-emerald-300"}`}>{formatINR(bank.free, 0)}</p>
                 </div>
-
-                <span className="text-zinc-400">
-                  ₹{Number(item.value).toLocaleString()}
-                </span>
               </div>
-            ))}
-          </div>
-        </div>
-      ))}
-    </div>
+            </div>
+
+            <div className="space-y-2">
+              {bank.pieData.map((item, i) => (
+                <div key={item.name} className="flex items-center justify-between text-sm">
+                  <div className="flex items-center gap-2.5">
+                    <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: colorFor(item.name, i), boxShadow: `0 0 10px ${colorFor(item.name, i)}` }} />
+                    <span className="text-zinc-300">{item.name}</span>
+                  </div>
+                  <span className="num text-zinc-400">{formatINR(item.value)}</span>
+                </div>
+              ))}
+              {bank.pieData.length === 0 && <p className="text-center text-sm text-zinc-500">No balance to split yet.</p>}
+            </div>
+          </Card>
+        );
+      })}
+
+      {bankData.length === 0 && <EmptyState icon={<PieIcon size={26} />} title="No bank accounts" description="Add a bank account to see how your goals are funded." />}
+    </Stagger>
   );
 }

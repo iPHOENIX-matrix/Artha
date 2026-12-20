@@ -3,6 +3,8 @@ import Dexie from "dexie";
 export interface BankAccount {
   id: string;
   name: string;
+  status?: "ACTIVE" | "CLOSED";
+  closedAt?: number;
 }
 
 export interface CreditCard {
@@ -10,6 +12,65 @@ export interface CreditCard {
   name: string;
   totalLimit: number;
   customLimit?: number;
+  status?: "ACTIVE" | "CLOSED";
+  closedAt?: number;
+  limitGroupId?: string;
+}
+
+export interface CreditLimitGroup {
+  id: string;
+  name: string;
+  totalLimit: number;
+}
+
+export type LoanInterestMethod = "REDUCING_BALANCE" | "FLAT_RATE";
+export type LoanStatus = "ACTIVE" | "CLOSED";
+/** PERCENT = % of outstanding principal; PERCENT_PRINCIPAL = % of the original loan amount. */
+export type LoanFeeType = "NONE" | "PERCENT" | "PERCENT_PRINCIPAL" | "FIXED";
+export type LoanPaymentKind = "EMI" | "ADVANCE" | "PRECLOSURE";
+
+export interface Loan {
+  id: string;
+  lender: string;
+  purpose?: string;
+  principalAmount: number;
+  openingOutstandingPrincipal?: number;
+  emiAmount?: number;
+  annualInterestRate: number;
+  interestMethod: LoanInterestMethod;
+  tenureMonths: number;
+  startDate: number;
+  trackingStartedAt: number;
+  firstDueDate: number;
+  dueDay: number;
+  bankAccountId: string;
+  autoDebit: boolean;
+  lastAutoDebitAttemptDueAt?: number;
+  /** When auto-debit was switched on; dues before this are never auto-paid. */
+  autoDebitSince?: number;
+  /** Why the last automatic EMI could not be recorded (cleared on success). */
+  autoDebitError?: string;
+  disbursementRecorded: boolean;
+  preclosureAllowed: boolean;
+  preclosureFeeType: LoanFeeType;
+  preclosureFeeValue: number;
+  advancePaymentAllowed: boolean;
+  status: LoanStatus;
+  closedAt?: number;
+}
+
+export interface LoanPayment {
+  id: string;
+  loanId: string;
+  kind: LoanPaymentKind;
+  amount: number;
+  paidAt: number;
+  bankAccountId: string;
+  principalApplied: number;
+  interestPaid: number;
+  feePaid: number;
+  advanceCredit: number;
+  note?: string;
 }
 
 export type TransactionType =
@@ -18,7 +79,9 @@ export type TransactionType =
   | "TRANSFER"
   | "CREDIT_SPEND"
   | "CREDIT_REPAY"
-  | "FD_BOOKED";
+  | "FD_BOOKED"
+  | "LOAN_DISBURSEMENT"
+  | "LOAN_PAYMENT";
 
 export interface Transaction {
   id: string;
@@ -28,6 +91,11 @@ export interface Transaction {
   bankAccountId?: string;
   toBankAccountId?: string;
   creditCardId?: string;
+  loanId?: string;
+  /** Links FD booking / deduction / payout rows to their FD so deleting the FD can undo them. */
+  fdId?: string;
+  /** Links an auto-debited renewal to its subscription. */
+  subscriptionId?: string;
   createdAt: number;
 }
 
@@ -39,6 +107,11 @@ export interface FD {
   maturityDate: number;
   status: "ACTIVE" | "WITHDRAWN";
   withdrawnAt?: number;
+  annualInterestRate?: number;
+  compoundingFrequency?: "SIMPLE" | "MONTHLY" | "QUARTERLY" | "YEARLY";
+  closurePenalty?: number;
+  maturityAmount?: number;
+  closedValue?: number;
 }
 
 export interface SpendingLimit {
@@ -58,6 +131,7 @@ export interface Plan {
   savedAmount: number;
   createdAt: number;
   targetDate?: number; // ✅ NEW
+  status?: "ACTIVE" | "COMPLETED" | "POSTPONED" | "CANCELLED";
 }
 
 export interface PlanTransaction {
@@ -86,6 +160,11 @@ export interface Subscription {
   creditCardId?: string;
 
   lastProcessedDate?: number;
+  /** Day of month the subscription renews on (keeps 31st-of-month renewals from drifting). */
+  renewalDay?: number;
+  /** Renewal date whose auto-debit last failed; it is retried on the next app open. */
+  failedRenewalDate?: number;
+  failureReason?: string;
 }
 
 class ArthaDB extends Dexie {
@@ -99,6 +178,9 @@ class ArthaDB extends Dexie {
   planTransactions!: Dexie.Table<PlanTransaction, string>;
 
   subscriptions!: Dexie.Table<Subscription, string>;
+  creditLimitGroups!: Dexie.Table<CreditLimitGroup, string>;
+  loans!: Dexie.Table<Loan, string>;
+  loanPayments!: Dexie.Table<LoanPayment, string>;
 
   constructor() {
     super("ArthaDB");
@@ -148,6 +230,48 @@ class ArthaDB extends Dexie {
       // 🆕 NEW
       subscriptions: "id, renewalDate",
     });
+
+    this.version(6).stores({
+      accounts: "id, status",
+      creditCards: "id, status, limitGroupId",
+      creditLimitGroups: "id",
+      transactions: "id, type, category, bankAccountId, toBankAccountId, creditCardId, createdAt",
+      fds: "id, bankAccountId, status",
+      limits: "id",
+      plans: "id, targetDate, status",
+      planTransactions: "id, planId, bankAccountId",
+      subscriptions: "id, renewalDate",
+    });
+
+    this.version(7).stores({
+      accounts: "id, status",
+      creditCards: "id, status, limitGroupId",
+      creditLimitGroups: "id",
+      transactions: "id, type, category, bankAccountId, toBankAccountId, creditCardId, loanId, createdAt",
+      fds: "id, bankAccountId, status",
+      limits: "id",
+      plans: "id, targetDate, status",
+      planTransactions: "id, planId, bankAccountId",
+      subscriptions: "id, renewalDate",
+      loans: "id, status, bankAccountId",
+      loanPayments: "id, loanId, kind, paidAt, bankAccountId",
+    });
+
+    this.version(8).stores({
+      accounts: "id, status",
+      creditCards: "id, status, limitGroupId",
+      creditLimitGroups: "id",
+      transactions: "id, type, category, bankAccountId, toBankAccountId, creditCardId, loanId, createdAt",
+      fds: "id, bankAccountId, status",
+      limits: "id",
+      plans: "id, targetDate, status",
+      planTransactions: "id, planId, bankAccountId",
+      subscriptions: "id, renewalDate",
+      loans: "id, status, bankAccountId",
+      loanPayments: "id, loanId, kind, paidAt, bankAccountId",
+    }).upgrade((transaction) => transaction.table("loans").toCollection().modify((loan: Loan) => {
+      loan.autoDebit ??= false;
+    }));
   }
 }
 

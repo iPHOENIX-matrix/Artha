@@ -1,65 +1,36 @@
-import { useEffect, useState } from "react";
-import { getTransactions } from "../../services/transactionService";
-import { calculateBalance } from "../../utils/calculations";
+import { useCallback, useState } from "react";
+import { Plus } from "lucide-react";
 import AddMoneyModal from "./AddMoneyModal";
-import { useFinanceStore } from "../../store/useFinanceStore";
+import AnimatedNumber from "../ui/AnimatedNumber";
+import Monogram from "../ui/Monogram";
+import { Button, Card, Notice, Progress } from "../ui/primitives";
+import { formatINR } from "../ui/format";
 
-export default function AccountCard({
-  id,
-  name,
-}: {
-  id: string;
-  name: string;
-}) {
-  const [balance, setBalance] = useState(0);
+export default function AccountCard({ id, name, balance, share }: { id: string; name: string; balance: number; share: number }) {
   const [showModal, setShowModal] = useState(false);
-
-  const refreshKey = useFinanceStore((s) => s.refreshKey);
-
-  useEffect(() => {
-    const load = async () => {
-      const transactions = await getTransactions();
-      const bal = calculateBalance(transactions, id);
-      setBalance(bal);
-    };
-    load();
-  }, [refreshKey, id]);
+  const fmt = useCallback((value: number) => formatINR(value, 0), []);
 
   return (
     <>
-      <div className="relative bg-gradient-to-br from-zinc-900 to-zinc-800 p-5 rounded-2xl border border-zinc-800 shadow-lg hover:shadow-xl transition-all duration-300 active:scale-[0.98]">
-        
-        {/* 🔥 Top Section */}
-        <div className="flex justify-between items-start">
-          <div>
-            <p className="text-sm text-zinc-400 tracking-wide">{name}</p>
-            <h2 className="text-2xl font-bold mt-2 text-white">
-              ₹{balance.toLocaleString("en-IN")}
-            </h2>
+      <Card interactive={false} className="space-y-4">
+        <div className="flex items-center gap-3.5">
+          <Monogram name={name} />
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-[15px] font-medium text-zinc-100">{name}</p>
+            <p className="text-xs text-zinc-500">{Math.round(share)}% of your bank money</p>
           </div>
-
-          {/* 💎 Actions */}
-          <div>
-            <button
-              onClick={() => setShowModal(true)}
-              className="bg-white/10 hover:bg-white/20 text-green-400 px-3 py-1 rounded-lg text-xs transition-all"
-            >
-              + Add
-            </button>
-          </div>
+          <Button variant="secondary" size="sm" icon={<Plus size={14} />} onClick={() => setShowModal(true)}>
+            Add
+          </Button>
         </div>
+        <p className={`text-[28px] font-semibold tracking-tight ${balance < 0 ? "text-rose-300" : "text-white"}`}>
+          <AnimatedNumber value={balance} format={fmt} />
+        </p>
+        <Progress value={share} tone="violet" height="h-1.5" />
+        {balance < 0 && <Notice tone="rose">This account is below zero. Review its transaction history.</Notice>}
+      </Card>
 
-        {/* ✨ Glow effect */}
-        <div className="absolute inset-0 rounded-2xl bg-gradient-to-r from-purple-500/10 to-blue-500/10 blur-xl opacity-0 hover:opacity-100 transition pointer-events-none" />
-      </div>
-
-      {showModal && (
-        <AddMoneyModal
-          accountId={id}
-          onClose={() => setShowModal(false)}
-          defaultType="INCOME"
-        />
-      )}
+      {showModal && <AddMoneyModal accountId={id} accountName={name} onClose={() => setShowModal(false)} defaultType="INCOME" />}
     </>
   );
 }

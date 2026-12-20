@@ -1,76 +1,82 @@
 import { useState } from "react";
+import { motion } from "framer-motion";
+import { ArrowDownLeft } from "lucide-react";
 import { addTransaction } from "../../services/transactionService";
 import { useFinanceStore } from "../../store/useFinanceStore";
+import Sheet from "../ui/Sheet";
+import { AmountInput, Button, Input, Notice } from "../ui/primitives";
+
+const sources = ["Salary", "Freelance", "Business", "Gift", "Refund", "Interest", "Cashback"];
 
 export default function AddMoneyModal({
   accountId,
+  accountName,
   onClose,
   defaultType,
 }: {
   accountId: string;
+  accountName?: string;
   onClose: () => void;
   defaultType: "INCOME";
 }) {
   const [amount, setAmount] = useState("");
   const [source, setSource] = useState("");
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
   const refresh = useFinanceStore((s) => s.refresh);
 
   const handleSubmit = async () => {
-    if (!amount) return;
-
-    await addTransaction({
-      type: "INCOME",
-      amount: Number(amount),
-      category: source || "General",
-      bankAccountId: accountId,
-    });
-
-    refresh();
-    onClose();
+    setError("");
+    if (!amount || !(Number(amount) > 0)) {
+      setError("Enter an amount greater than zero.");
+      return;
+    }
+    setSaving(true);
+    try {
+      await addTransaction({ type: defaultType, amount: Number(amount), category: source || "General", bankAccountId: accountId });
+      refresh();
+      onClose();
+    } catch (addError) {
+      setError(addError instanceof Error ? addError.message : "Could not add money.");
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
-    <div className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center z-50">
-      <div className="bg-gradient-to-br from-zinc-900 to-zinc-800 p-6 rounded-2xl w-[90%] max-w-sm border border-zinc-800 shadow-2xl space-y-4">
-        
-        {/* 🔝 Title */}
-        <h2 className="text-lg font-semibold text-white">
-          Add Money 💰
-        </h2>
-
-        {/* 💰 Amount */}
-        <input
-          className="w-full p-3 rounded-lg bg-zinc-800 outline-none focus:ring-2 focus:ring-green-500"
-          placeholder="Enter amount"
-          type="number"
-          value={amount}
-          onChange={(e) => setAmount(e.target.value)}
-        />
-
-        {/* 🧾 Source */}
-        <input
-          className="w-full p-3 rounded-lg bg-zinc-800 outline-none focus:ring-2 focus:ring-indigo-500"
-          placeholder="Source (Salary, Gift, Freelance...)"
-          value={source}
-          onChange={(e) => setSource(e.target.value)}
-        />
-
-        {/* ✅ CTA */}
-        <button
-          onClick={handleSubmit}
-          className="w-full mt-2 p-3 rounded-lg bg-gradient-to-r from-green-500 to-emerald-600 font-medium shadow-lg shadow-green-500/20 active:scale-95 transition"
-        >
-          Add Money
-        </button>
-
-        {/* ❌ Cancel */}
-        <button
-          onClick={onClose}
-          className="w-full bg-zinc-700 p-2 rounded-lg text-sm hover:bg-zinc-600 transition"
-        >
-          Cancel
-        </button>
+    <Sheet
+      onClose={onClose}
+      title="Add money"
+      subtitle={accountName ? `Into ${accountName}` : "Record money coming in"}
+      icon={<ArrowDownLeft size={20} />}
+      tone="emerald"
+      footer={
+        <Button variant="success" block size="lg" loading={saving} onClick={() => void handleSubmit()}>
+          Add money
+        </Button>
+      }
+    >
+      <AmountInput value={amount} onChange={setAmount} tone="emerald" />
+      <div className="flex flex-wrap gap-2">
+        {sources.map((label) => {
+          const active = source === label;
+          return (
+            <motion.button
+              key={label}
+              type="button"
+              whileTap={{ scale: 0.92 }}
+              onClick={() => setSource(active ? "" : label)}
+              className={`rounded-full border px-3.5 py-2 text-xs font-medium transition-colors ${
+                active ? "border-emerald-400/50 bg-emerald-500/20 text-white" : "border-white/[0.07] bg-white/[0.04] text-zinc-400 hover:text-zinc-200"
+              }`}
+            >
+              {label}
+            </motion.button>
+          );
+        })}
       </div>
-    </div>
+      <Input placeholder="Or type a source" value={source} onChange={(e) => setSource(e.target.value)} />
+      {error && <Notice tone="rose">{error}</Notice>}
+    </Sheet>
   );
 }

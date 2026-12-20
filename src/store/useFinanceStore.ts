@@ -1,43 +1,64 @@
 import { create } from "zustand";
 
+export type Page =
+  | "dashboard"
+  | "accounts"
+  | "credit"
+  | "transactions"
+  | "fds"
+  | "planner"
+  | "plannerDetails"
+  | "plannerTracker"
+  | "plannerAnalytics"
+  | "subs"
+  | "settings"
+  | "loans";
+
 interface FinanceState {
   refreshKey: number;
   refresh: () => void;
 
-  page:
-    | "dashboard"
-    | "accounts"
-    | "credit"
-    | "transactions"
-    | "fds"
-    | "planner"
-    | "plannerDetails"
-    | "plannerTracker"
-    | "plannerAnalytics"
-    | "subs";
-
+  page: Page;
+  /** Page the user came from, so back buttons return there. */
+  previousPage: Page;
   selectedPlanId?: string;
 
-  setPage: (page: FinanceState["page"]) => void;
+  setPage: (page: Page) => void;
+  goBack: (fallback?: Page) => void;
   setSelectedPlan: (id: string) => void;
 
-  // 🆕 NEW (for modal control)
+  /** Number of open sheets/modals; the bottom nav hides while any are open. */
+  modalCount: number;
   isModalOpen: boolean;
+  pushModal: () => void;
+  popModal: () => void;
   setModalOpen: (val: boolean) => void;
 }
 
 export const useFinanceStore = create<FinanceState>((set) => ({
   refreshKey: 0,
-  refresh: () =>
-    set((s) => ({ refreshKey: s.refreshKey + 1 })),
+  refresh: () => set((s) => ({ refreshKey: s.refreshKey + 1 })),
 
   page: "dashboard",
+  previousPage: "dashboard",
   selectedPlanId: undefined,
 
-  setPage: (page) => set({ page }),
+  setPage: (page) =>
+    set((s) => (s.page === page ? s : { page, previousPage: s.page })),
+  goBack: (fallback = "dashboard") =>
+    set((s) => {
+      const target = s.previousPage && s.previousPage !== s.page ? s.previousPage : fallback;
+      return { page: target, previousPage: s.page };
+    }),
   setSelectedPlan: (id) => set({ selectedPlanId: id }),
 
-  // 🆕 NEW
+  modalCount: 0,
   isModalOpen: false,
-  setModalOpen: (val) => set({ isModalOpen: val }),
+  pushModal: () => set((s) => ({ modalCount: s.modalCount + 1, isModalOpen: true })),
+  popModal: () =>
+    set((s) => {
+      const modalCount = Math.max(0, s.modalCount - 1);
+      return { modalCount, isModalOpen: modalCount > 0 };
+    }),
+  setModalOpen: (val) => set({ isModalOpen: val, modalCount: val ? 1 : 0 }),
 }));

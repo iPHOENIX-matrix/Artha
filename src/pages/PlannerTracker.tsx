@@ -1,155 +1,119 @@
 import { useEffect, useState } from "react";
-import { useFinanceStore } from "../store/useFinanceStore";
-import {
-  getPlans,
-  getPlanTransactions,
-  deletePlanTransaction,
-} from "../services/planService";
+import { AnimatePresence, motion } from "framer-motion";
+import { ArrowDownCircle, ArrowUpCircle, ListChecks, Trash2 } from "lucide-react";
+import { getPlans, getPlanTransactions, deletePlanTransaction, type Plan, type PlanTransaction } from "../services/planService";
 import { getAccounts } from "../services/accountService";
-import { ArrowLeft, Trash2 } from "lucide-react";
+import type { BankAccount } from "../db/db";
+import Sheet from "../components/ui/Sheet";
+import { Button, DeleteButton, EmptyState, Notice, PageHeader, Stagger, ease } from "../components/ui/primitives";
+import { useFinanceStore } from "../store/useFinanceStore";
+import { formatDate, formatINR, formatTime } from "../components/ui/format";
 
 export default function PlannerTracker() {
-  const setPage = useFinanceStore((s) => s.setPage);
-
-  const [txns, setTxns] = useState<any[]>([]);
-  const [accounts, setAccounts] = useState<any[]>([]);
-  const [plans, setPlans] = useState<any[]>([]);
-
+  const [txns, setTxns] = useState<PlanTransaction[]>([]);
+  const [accounts, setAccounts] = useState<BankAccount[]>([]);
+  const [plans, setPlans] = useState<Plan[]>([]);
   const [deleteId, setDeleteId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState("");
+  const refreshKey = useFinanceStore((s) => s.refreshKey);
 
   const load = async () => {
     const plansData = await getPlans();
     setPlans(plansData);
-
-    let allTxns: any[] = [];
-
-    for (const p of plansData) {
-      const t = await getPlanTransactions(p.id);
-      allTxns = [...allTxns, ...t];
-    }
-
-    setTxns(allTxns.sort((a, b) => b.createdAt - a.createdAt));
-    setAccounts(await getAccounts());
+    const all = (await Promise.all(plansData.map((p) => getPlanTransactions(p.id)))).flat();
+    setTxns(all.sort((a, b) => b.createdAt - a.createdAt));
+    setAccounts(await getAccounts(true));
   };
 
   useEffect(() => {
-    load();
-  }, []);
+    void load();
+  }, [refreshKey]);
 
   const handleDelete = async () => {
     if (!deleteId) return;
-
-    await deletePlanTransaction(deleteId);
-    setDeleteId(null);
-    load();
+    try {
+      await deletePlanTransaction(deleteId);
+      setDeleteId(null);
+      setDeleteError("");
+    } catch (error) {
+      setDeleteError(error instanceof Error ? error.message : "Could not delete this entry.");
+    }
+    void load();
   };
 
-  return (
-    <div className="p-4 space-y-5 pb-24">
-      {/* 🔥 HEADER */}
-      <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-semibold">
-          <span className="bg-gradient-to-r from-purple-400 to-blue-500 bg-clip-text text-transparent">
-            Tracker
-          </span>
-        </h1>
+  const target = txns.find((t) => t.id === deleteId);
 
-        <button
-          onClick={() => setPage("planner")}
-          className="p-2 rounded-lg bg-zinc-900 border border-zinc-700 hover:bg-zinc-800 transition"
-        >
-          <ArrowLeft size={18} />
-        </button>
+  return (
+    <Stagger className="space-y-5">
+      <PageHeader back="planner" eyebrow="Goals" title="Tracker" subtitle="Every amount set aside or released" />
+
+      <div className="relative space-y-3 pl-6">
+        {txns.length > 0 && <div className="absolute bottom-4 left-[11px] top-4 w-px bg-gradient-to-b from-violet-500/50 via-white/10 to-transparent" />}
+        <AnimatePresence initial={false}>
+          {txns.map((t, index) => {
+            const bank = accounts.find((a) => a.id === t.bankAccountId);
+            const plan = plans.find((p) => p.id === t.planId);
+            const isSave = t.type === "SAVE";
+            return (
+              <motion.div
+                key={t.id}
+                layout
+                initial={{ opacity: 0, x: -12 }}
+                animate={{ opacity: 1, x: 0, transition: { delay: index * 0.04, duration: 0.45, ease } }}
+                exit={{ opacity: 0, x: 40, transition: { duration: 0.25 } }}
+                className="relative"
+              >
+                <span className={`absolute -left-6 top-5 grid h-[22px] w-[22px] place-items-center rounded-full ring-4 ring-ink-950 ${isSave ? "bg-emerald-500" : "bg-rose-500"}`}>
+                  {isSave ? <ArrowUpCircle size={13} /> : <ArrowDownCircle size={13} />}
+                </span>
+                <div className="glass flex items-center gap-3 rounded-2xl p-4">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-medium">{plan?.title || "Goal"}</p>
+                    <p className="mt-0.5 truncate text-xs text-zinc-500">
+                      {isSave ? "From" : "Back to"} {bank?.name ?? "account"} · {formatDate(t.createdAt, { day: "numeric", month: "short" })}, {formatTime(t.createdAt)}
+                    </p>
+                  </div>
+                  <p className={`num text-[15px] font-semibold ${isSave ? "text-emerald-300" : "text-rose-300"}`}>
+                    {isSave ? "+" : "−"}
+                    {formatINR(t.amount)}
+                  </p>
+                  <DeleteButton size="sm" label="Delete entry" onClick={() => setDeleteId(t.id)} />
+                </div>
+              </motion.div>
+            );
+          })}
+        </AnimatePresence>
       </div>
 
-      {/* 🔥 TRANSACTIONS */}
-      {txns.map((t) => {
-        const bank = accounts.find((a) => a.id === t.bankAccountId);
-        const plan = plans.find((p) => p.id === t.planId);
+      {txns.length === 0 && <EmptyState icon={<ListChecks size={26} />} title="Nothing tracked yet" description="Amounts you add to or withdraw from goals appear here as a timeline." />}
 
-        const isSave = t.type === "SAVE";
-
-        return (
-          <div
-            key={t.id}
-            className={`p-4 rounded-2xl border backdrop-blur-md transition-all duration-300 ${
-              isSave
-                ? "bg-green-500/10 border-green-500/30"
-                : "bg-red-500/10 border-red-500/30"
-            }`}
-          >
-            {/* TOP ROW */}
-            <div className="flex justify-between items-center">
-              <div>
-                <p className="font-semibold text-base">
-                  {plan?.title || "Goal"}
-                </p>
-
-                <p className="text-xs text-zinc-400">
-                  {isSave
-                    ? `Saved to ${bank?.name}`
-                    : `Withdrawn from ${bank?.name}`}
-                </p>
-              </div>
-
-              <p
-                className={`text-lg font-semibold ${
-                  isSave ? "text-green-400" : "text-red-400"
-                }`}
-              >
-                {isSave ? "+" : "-"}₹{t.amount.toLocaleString()}
-              </p>
-            </div>
-
-            {/* DATE */}
-            <p className="text-xs text-zinc-500 mt-2">
-              {new Date(t.createdAt).toLocaleString()}
-            </p>
-
-            {/* DELETE BUTTON */}
-            <div className="flex justify-end mt-3">
-              <button
-                onClick={() => setDeleteId(t.id)}
-                className="flex items-center gap-1 text-xs text-red-400 hover:text-red-300 transition"
-              >
-                <Trash2 size={14} />
-                Delete
-              </button>
-            </div>
+      <Sheet
+        open={!!deleteId}
+        onClose={() => { setDeleteId(null); setDeleteError(""); }}
+        title="Delete this entry?"
+        subtitle="The goal's saved amount will be adjusted. This can't be undone."
+        icon={<Trash2 size={20} />}
+        tone="rose"
+        size="sm"
+        footer={
+          <div className="grid grid-cols-2 gap-3">
+            <Button variant="secondary" onClick={() => { setDeleteId(null); setDeleteError(""); }}>
+              Cancel
+            </Button>
+            <Button variant="danger" onClick={() => void handleDelete()}>
+              Delete
+            </Button>
           </div>
-        );
-      })}
-
-      {/* 🔥 DELETE MODAL */}
-      {deleteId && (
-        <div className="fixed inset-0 bg-black/70 flex items-center justify-center">
-          <div className="bg-zinc-900 p-6 rounded-2xl w-[90%] max-w-sm space-y-4 border border-zinc-700">
-            <h2 className="text-lg font-semibold">
-              Delete Transaction?
-            </h2>
-
-            <p className="text-sm text-zinc-400">
-              This action cannot be undone.
-            </p>
-
-            <div className="flex gap-2">
-              <button
-                onClick={handleDelete}
-                className="flex-1 bg-red-600 p-2 rounded-lg hover:bg-red-500 transition"
-              >
-                Delete
-              </button>
-
-              <button
-                onClick={() => setDeleteId(null)}
-                className="flex-1 bg-zinc-700 p-2 rounded-lg hover:bg-zinc-600 transition"
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
+        }
+      >
+        {target && (
+          <p className={`num text-center text-3xl font-semibold ${target.type === "SAVE" ? "text-emerald-300" : "text-rose-300"}`}>
+            {target.type === "SAVE" ? "+" : "−"}
+            {formatINR(target.amount)}
+          </p>
+        )}
+        {deleteError && <Notice>{deleteError}</Notice>}
+      </Sheet>
+    </Stagger>
   );
 }
