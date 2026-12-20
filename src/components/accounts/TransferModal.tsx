@@ -1,78 +1,113 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { motion } from "framer-motion";
+import { ArrowDown, Repeat } from "lucide-react";
 import { getAccounts } from "../../services/accountService";
-import { transferMoney } from "../../services/transactionService";
+import { getTransactions, transferMoney } from "../../services/transactionService";
 import { useFinanceStore } from "../../store/useFinanceStore";
+import { calculateBalance } from "../../utils/calculations";
+import type { BankAccount, Transaction } from "../../db/db";
+import Sheet from "../ui/Sheet";
+import { AmountInput, Button, Field, Notice, Select } from "../ui/primitives";
+import { formatINR } from "../ui/format";
 
 export default function TransferModal({ onClose }: { onClose: () => void }) {
-  const [accounts, setAccounts] = useState<any[]>([]);
+  const [accounts, setAccounts] = useState<BankAccount[]>([]);
+  const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [amount, setAmount] = useState("");
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
 
   const refresh = useFinanceStore((s) => s.refresh);
 
   useEffect(() => {
     getAccounts().then(setAccounts);
+    getTransactions().then(setTransactions);
   }, []);
 
-  const handleTransfer = async () => {
-    if (!from || !to || !amount || from === to) return;
+  const balances = useMemo(() => Object.fromEntries(accounts.map((a) => [a.id, calculateBalance(transactions, a.id)])), [accounts, transactions]);
 
-    await transferMoney(from, to, Number(amount));
-    refresh();
-    onClose();
+  const handleTransfer = async () => {
+    setError("");
+    const value = Number(amount);
+    if (!from || !to || !Number.isFinite(value) || value <= 0 || from === to) {
+      setError("Choose two different accounts and enter an amount greater than zero.");
+      return;
+    }
+    const balance = calculateBalance(await getTransactions(), from);
+    if (value > balance) {
+      const accountName = accounts.find((account) => account.id === from)?.name ?? "Source account";
+      setError(`${accountName} has ${formatINR(balance)}. This transfer would make its balance negative.`);
+      return;
+    }
+    setSaving(true);
+    try {
+      await transferMoney(from, to, value);
+      refresh();
+      onClose();
+    } catch (transferError) {
+      setError(transferError instanceof Error ? transferError.message : "Could not transfer money.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const swap = () => {
+    setFrom(to);
+    setTo(from);
   };
 
   return (
-    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50">
-      <div className="bg-zinc-900 p-5 rounded-2xl w-[90%] max-w-sm">
-        <h2 className="text-lg font-semibold mb-3">Transfer Money</h2>
-
-        <select
-          className="w-full p-2 mb-2 bg-zinc-800 rounded"
-          onChange={(e) => setFrom(e.target.value)}
-        >
-          <option value="">From Account</option>
-          {accounts.map((a) => (
-            <option key={a.id} value={a.id}>
-              {a.name}
-            </option>
-          ))}
-        </select>
-
-        <select
-          className="w-full p-2 mb-2 bg-zinc-800 rounded"
-          onChange={(e) => setTo(e.target.value)}
-        >
-          <option value="">To Account</option>
-          {accounts.map((a) => (
-            <option key={a.id} value={a.id}>
-              {a.name}
-            </option>
-          ))}
-        </select>
-
-        <input
-          className="w-full p-2 bg-zinc-800 rounded"
-          placeholder="Amount"
-          value={amount}
-          onChange={(e) => setAmount(e.target.value)}
-        />
-
-        <button
-          onClick={handleTransfer}
-          className="w-full mt-3 bg-blue-600 p-2 rounded"
-        >
+    <Sheet
+      onClose={onClose}
+      title="Move money"
+      subtitle="Between your own accounts"
+      icon={<Repeat size={20} />}
+      tone="sky"
+      footer={
+        <Button block size="lg" loading={saving} onClick={() => void handleTransfer()}>
           Transfer
-        </button>
+        </Button>
+      }
+    >
+      <AmountInput value={amount} onChange={setAmount} tone="sky" />
 
-        <button
-          onClick={onClose}
-          className="w-full mt-2 bg-zinc-700 p-2 rounded"
-        >
-          Cancel
-        </button>
+      <div className="relative space-y-2">
+        <Field label="From">
+          <Select value={from} onChange={(e) => setFrom(e.target.value)}>
+            <option value="">Choose account</option>
+            {accounts.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.name} · {formatINR(balances[a.id] ?? 0)}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <div className="flex justify-center">
+          <motion.button
+            type="button"
+            onClick={swap}
+            whileTap={{ rotate: 180, scale: 0.9 }}
+            aria-label="Swap accounts"
+            className="grid h-9 w-9 place-items-center rounded-full border border-white/10 bg-ink-700 text-sky-300 shadow-lg"
+          >
+            <ArrowDown size={16} />
+          </motion.button>
+        </div>
+        <Field label="To">
+          <Select value={to} onChange={(e) => setTo(e.target.value)}>
+            <option value="">Choose account</option>
+            {accounts.map((a) => (
+              <option key={a.id} value={a.id} disabled={a.id === from}>
+                {a.name} · {formatINR(balances[a.id] ?? 0)}
+              </option>
+            ))}
+          </Select>
+        </Field>
       </div>
-    </div>
+
+      {error && <Notice tone="rose">{error}</Notice>}
+    </Sheet>
   );
 }

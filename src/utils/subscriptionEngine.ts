@@ -1,100 +1,132 @@
-import {
-  getSubscriptions,
-  updateSubscription,
-} from "../services/subscriptionService";
-import {
-  addTransaction,
-  getTransactions,
-} from "../services/transactionService";
+import { db } from "../db/db";
+import type { Subscription } from "../db/db";
+import { calculateBalance } from "./calculations";
+import { addLoanMonths } from "./loanCalculations";
+import { assertCardCanSpend } from "../services/transactionService";
 
-// ✅ LOCK (prevents parallel execution)
-let isEngineRunning = false;
+const CYCLE_MONTHS: Record<Subscription["billingCycle"], number> = { MONTHLY: 1, QUARTERLY: 3, YEARLY: 12 };
+/** Safety cap so a very old renewal date can't spin forever (5 years of monthly renewals). */
+const MAX_CYCLES_PER_RUN = 60;
 
-// ✅ Helper: Add months safely (calendar correct)
-const addMonths = (date: number, months: number) => {
-  const d = new Date(date);
-  d.setMonth(d.getMonth() + months);
-  return d.getTime();
-};
+/**
+ * Next renewal after `from`, pinned to the subscription's renewal day and clamped to the
+ * month's length: Jan 31 → Feb 28 → Mar 31, never Jan 31 → Mar 3.
+ */
+export const nextRenewalDate = (sub: Pick<Subscription, "billingCycle" | "renewalDay">, from: number) =>
+  addLoanMonths(from, CYCLE_MONTHS[sub.billingCycle], sub.renewalDay ?? new Date(from).getDate());
 
-// ✅ Helper: Add years safely
-const addYears = (date: number, years: number) => {
-  const d = new Date(date);
-  d.setFullYear(d.getFullYear() + years);
-  return d.getTime();
-};
+/** Stable id per subscription per cycle, so the same renewal can never be charged twice — even from two tabs. */
+const renewalTransactionId = (sub: Subscription) => `sub-${sub.id}-${sub.renewalDate}`;
 
-export const runSubscriptionEngine = async () => {
-  // ✅ Prevent duplicate parallel runs
-  if (isEngineRunning) return;
-  isEngineRunning = true;
+type Step = "charged" | "done" | "failed";
 
-  try {
-    const subs = await getSubscriptions();
-    const today = Date.now();
+const processOneCycle = (subscriptionId: string) =>
+  db.transaction("rw", [db.subscriptions, db.transactions, db.accounts, db.creditCards, db.creditLimitGroups], async (): Promise<Step> => {
+    const sub = await db.subscriptions.get(subscriptionId);
+    if (!sub || !sub.autoDebit || sub.renewalDate > Date.now()) return "done";
 
-    for (const sub of subs) {
-      if (!sub.autoDebit) continue;
+    const advance = () =>
+      db.subscriptions.update(sub.id, {
+        renewalDate: nextRenewalDate(sub, sub.renewalDate),
+        renewalDay: sub.renewalDay ?? new Date(sub.renewalDate).getDate(),
+        lastProcessedDate: sub.renewalDate,
+        failedRenewalDate: undefined,
+        failureReason: undefined,
+      });
 
-      // ✅ STRICT duplicate protection (PER CYCLE)
-      if (
-        sub.lastProcessedDate &&
-        new Date(sub.lastProcessedDate).toDateString() ===
-          new Date(sub.renewalDate).toDateString()
-      ) {
-        continue;
-      }
-
-      let currentRenewal = sub.renewalDate;
-      let updated = false;
-
-      // 🔥 Handle missed cycles safely
-      while (currentRenewal <= today) {
-        // ✅ ALWAYS FETCH LATEST TRANSACTIONS (IMPORTANT FIX)
-        const transactions = await getTransactions();
-
-        const alreadyExists = transactions.some(
-          (t) =>
-            t.category === `${sub.name} Subscription` &&
-            Math.abs(t.createdAt - currentRenewal) <
-              2 * 60 * 1000 // 🔥 2 min safety window
-        );
-
-        if (!alreadyExists) {
-          await addTransaction({
-            type:
-              sub.paymentSource === "CREDIT"
-                ? "CREDIT_SPEND"
-                : "EXPENSE",
-            amount: sub.amount,
-            category: `${sub.name} Subscription`,
-            bankAccountId: sub.bankAccountId,
-            creditCardId: sub.creditCardId,
-          });
-        }
-
-        // 🔁 Move to next cycle
-        if (sub.billingCycle === "MONTHLY") {
-          currentRenewal = addMonths(currentRenewal, 1);
-        } else if (sub.billingCycle === "QUARTERLY") {
-          currentRenewal = addMonths(currentRenewal, 3);
-        } else if (sub.billingCycle === "YEARLY") {
-          currentRenewal = addYears(currentRenewal, 1);
-        }
-
-        updated = true;
-      }
-
-      // ✅ Update AFTER processing
-      if (updated) {
-        await updateSubscription(sub.id, {
-          renewalDate: currentRenewal,
-          lastProcessedDate: sub.renewalDate,
-        });
-      }
+    const id = renewalTransactionId(sub);
+    if (await db.transactions.get(id)) {
+      await advance();
+      return "charged";
     }
-  } finally {
-    // ✅ Release lock
-    isEngineRunning = false;
+
+    const source = sub.paymentSource === "CREDIT" ? "CREDIT" : "BANK";
+    const transactions = await db.transactions.toArray();
+    try {
+      if (!Number.isFinite(sub.amount) || sub.amount <= 0) throw new Error("Its amount isn't above zero. Delete it and add it again.");
+      if (source === "BANK") {
+        if (!sub.bankAccountId) throw new Error("No bank account is set for auto-debit.");
+        const account = await db.accounts.get(sub.bankAccountId);
+        if (!account) throw new Error("Its bank account no longer exists.");
+        if (account.status === "CLOSED") throw new Error(`${account.name} is closed.`);
+        const balance = calculateBalance(transactions, sub.bankAccountId);
+        if (sub.amount > balance) throw new Error(`Not enough balance in ${account.name}.`);
+      } else {
+        await assertCardCanSpend(sub.creditCardId, sub.amount, transactions);
+      }
+    } catch (error) {
+      // Keep the renewal date where it is so the charge is retried, and remember why it failed.
+      await db.subscriptions.update(sub.id, {
+        failedRenewalDate: sub.renewalDate,
+        failureReason: error instanceof Error ? error.message : "Payment failed.",
+      });
+      return "failed";
+    }
+
+    await db.transactions.add({
+      id,
+      type: source === "CREDIT" ? "CREDIT_SPEND" : "EXPENSE",
+      amount: sub.amount,
+      category: `${sub.name} Subscription`,
+      bankAccountId: source === "BANK" ? sub.bankAccountId : undefined,
+      creditCardId: source === "CREDIT" ? sub.creditCardId : undefined,
+      subscriptionId: sub.id,
+      // Recorded on the day it actually renewed, not the day the app was opened.
+      createdAt: Math.min(sub.renewalDate, Date.now()),
+    });
+    await advance();
+    return "charged";
+  });
+
+let running: Promise<number> | null = null;
+
+const runAll = async () => {
+  let charged = 0;
+  const subs = await db.subscriptions.toArray();
+  for (const sub of subs) {
+    if (!sub.autoDebit) continue;
+    for (let i = 0; i < MAX_CYCLES_PER_RUN; i += 1) {
+      const step = await processOneCycle(sub.id);
+      if (step !== "charged") break;
+      charged += 1;
+    }
   }
+  return charged;
 };
+
+/**
+ * Records every auto-debit renewal that has come due, catching up missed cycles.
+ * Failed charges are not skipped: the subscription stays on that renewal and is retried next time.
+ * Returns how many renewals were charged.
+ */
+export const runSubscriptionEngine = async (): Promise<number> => {
+  if (running) return running;
+  running = (async () => {
+    try {
+      // Serialise across tabs where supported; the stable transaction ids make it safe either way.
+      if (typeof navigator !== "undefined" && navigator.locks) {
+        return (await navigator.locks.request("artha-subscription-engine", runAll)) as number;
+      }
+      return await runAll();
+    } finally {
+      running = null;
+    }
+  })();
+  return running;
+};
+
+/** User chose to skip a renewal that couldn't be charged (e.g. they paid it some other way). */
+export const skipFailedRenewal = async (subscriptionId: string) =>
+  db.transaction("rw", db.subscriptions, async () => {
+    const sub = await db.subscriptions.get(subscriptionId);
+    if (!sub) return;
+    await db.subscriptions.update(sub.id, {
+      renewalDate: nextRenewalDate(sub, sub.renewalDate),
+      renewalDay: sub.renewalDay ?? new Date(sub.renewalDate).getDate(),
+      lastProcessedDate: sub.renewalDate,
+      failedRenewalDate: undefined,
+      failureReason: undefined,
+    });
+  });
+
+export const hasFailedRenewal = (sub: Subscription) => sub.autoDebit && sub.failedRenewalDate !== undefined && sub.failedRenewalDate === sub.renewalDate;

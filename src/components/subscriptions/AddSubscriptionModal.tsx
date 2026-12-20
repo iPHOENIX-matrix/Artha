@@ -1,296 +1,219 @@
 import { useEffect, useState } from "react";
-import { addSubscription } from "../../services/subscriptionService";
+import { AnimatePresence, motion } from "framer-motion";
+import { Bell, CreditCard as CardIcon, Landmark, Lock, Pencil } from "lucide-react";
+import { addSubscription, editSubscription } from "../../services/subscriptionService";
+import { confirmIdentity, diffChanges } from "../../security/confirmIdentity";
+import DateField, { daysFromToday, monthsFromToday } from "../ui/DateField";
 import { useFinanceStore } from "../../store/useFinanceStore";
-import {
-  getAccounts,
-  getCreditCards,
-} from "../../services/accountService";
-import { X, AlertTriangle } from "lucide-react";
+import { getAccounts, getCreditCards } from "../../services/accountService";
+import type { BankAccount, CreditCard, Subscription } from "../../db/db";
+import Sheet from "../ui/Sheet";
+import Monogram from "../ui/Monogram";
+import { formatDate, formatINR, parseDateInput, toDateInput } from "../ui/format";
+import { AmountInput, Button, ChoiceGrid, Input, Notice, Segmented, Select, ToggleRow } from "../ui/primitives";
 
-export default function AddSubscriptionModal({ onClose }: any) {
-  const [name, setName] = useState("");
-  const [amount, setAmount] = useState("");
-  const [cycle, setCycle] = useState("MONTHLY");
+const popular = ["Netflix", "Spotify", "YouTube Premium", "Prime Video", "Hotstar", "iCloud", "Gym", "ChatGPT"];
 
-  const [renewalDate, setRenewalDate] = useState("");
-  const [autoDebit, setAutoDebit] = useState(true);
+const CYCLE_LABEL: Record<Subscription["billingCycle"], string> = { MONTHLY: "Monthly", QUARTERLY: "Quarterly", YEARLY: "Yearly" };
 
-  const [paymentSource, setPaymentSource] = useState<
-    "" | "BANK" | "CREDIT"
-  >("");
-
-  const [accounts, setAccounts] = useState<any[]>([]);
-  const [cards, setCards] = useState<any[]>([]);
-
-  const [selectedAccount, setSelectedAccount] = useState("");
-  const [selectedCard, setSelectedCard] = useState("");
-
-  // ✅ NEW: cancel confirmation state
+/** Add a subscription, or edit one when `existing` is passed (edits need PIN/biometric confirmation). */
+export default function AddSubscriptionModal({ onClose, existing }: { onClose: () => void; existing?: Subscription }) {
+  const isEdit = Boolean(existing);
+  const [name, setName] = useState(existing?.name ?? "");
+  const [amount, setAmount] = useState(existing ? String(existing.amount) : "");
+  const [cycle, setCycle] = useState<Subscription["billingCycle"]>(existing?.billingCycle ?? "MONTHLY");
+  const [renewalDate, setRenewalDate] = useState(existing ? toDateInput(existing.renewalDate) : "");
+  const [autoDebit, setAutoDebit] = useState(existing?.autoDebit ?? true);
+  const [paymentSource, setPaymentSource] = useState<"BANK" | "CREDIT">(existing?.paymentSource === "BANK" ? "BANK" : "CREDIT");
+  const [accounts, setAccounts] = useState<BankAccount[]>([]);
+  const [cards, setCards] = useState<CreditCard[]>([]);
+  const [selectedAccount, setSelectedAccount] = useState(existing?.bankAccountId ?? "");
+  const [selectedCard, setSelectedCard] = useState(existing?.creditCardId ?? "");
   const [showCancelConfirm, setShowCancelConfirm] = useState(false);
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
 
   const refresh = useFinanceStore((s) => s.refresh);
 
-  // 🆕 MODAL STATE
-  const setModalOpen = useFinanceStore((s) => s.setModalOpen);
-
   useEffect(() => {
-
-    setModalOpen(true); // 🔥 OPEN
-
     const load = async () => {
-      const accs = await getAccounts();
-      const cds = await getCreditCards();
-      setAccounts(accs);
-      setCards(cds);
+      setAccounts(await getAccounts());
+      setCards(await getCreditCards());
     };
-    load();
-
-    return () => setModalOpen(false); // 🔥 CLOSE
-
+    void load();
   }, []);
 
+  const sourceLabel = (auto: boolean, source: string | undefined, bankId?: string, cardId?: string) =>
+    !auto ? "Manual" : source === "BANK" ? accounts.find((a) => a.id === bankId)?.name ?? "Bank" : cards.find((c) => c.id === cardId)?.name ?? "Card";
+  const changes = existing
+    ? diffChanges([
+        { label: "Name", from: existing.name, to: name.trim() },
+        { label: "Amount", from: formatINR(existing.amount), to: formatINR(Number(amount) || 0) },
+        { label: "Billing", from: CYCLE_LABEL[existing.billingCycle], to: CYCLE_LABEL[cycle] },
+        { label: "Next renewal", from: formatDate(existing.renewalDate), to: renewalDate ? formatDate(parseDateInput(renewalDate)) : "—" },
+        {
+          label: "Paid with",
+          from: sourceLabel(existing.autoDebit, existing.paymentSource, existing.bankAccountId, existing.creditCardId),
+          to: sourceLabel(autoDebit, paymentSource, selectedAccount, selectedCard),
+        },
+      ])
+    : [];
+  const dirty = isEdit ? changes.length > 0 : Boolean(name || amount || renewalDate);
+  const requestClose = () => (dirty ? setShowCancelConfirm(true) : onClose());
+
   const handleSave = async () => {
-    if (!name || !amount || !renewalDate) {
-      alert("Please fill all required fields");
+    setError("");
+    if (!name.trim() || !amount || !renewalDate) {
+      setError("Fill in the name, amount and next renewal date.");
       return;
     }
-
-    await addSubscription({
-      name,
+    if (!(Number(amount) > 0)) {
+      setError("Enter an amount greater than zero.");
+      return;
+    }
+    if (autoDebit && ((paymentSource === "BANK" && !selectedAccount) || (paymentSource === "CREDIT" && !selectedCard))) {
+      setError(`Choose the ${paymentSource === "BANK" ? "bank account" : "card"} to auto-debit.`);
+      return;
+    }
+    const data = {
+      name: name.trim(),
       amount: Number(amount),
       billingCycle: cycle,
-      renewalDate: new Date(renewalDate).getTime(),
+      renewalDate: parseDateInput(renewalDate),
       autoDebit,
       paymentSource: autoDebit ? paymentSource : undefined,
-      bankAccountId:
-        paymentSource === "BANK"
-          ? selectedAccount
-          : undefined,
-      creditCardId:
-        paymentSource === "CREDIT"
-          ? selectedCard
-          : undefined,
-    });
-
+      bankAccountId: autoDebit && paymentSource === "BANK" ? selectedAccount : undefined,
+      creditCardId: autoDebit && paymentSource === "CREDIT" ? selectedCard : undefined,
+    };
+    if (existing) {
+      if (!changes.length) return onClose();
+      if (!(await confirmIdentity({ title: `Update ${existing.name}`, changes }))) return;
+    }
+    setSaving(true);
+    try {
+      if (existing) await editSubscription(existing.id, data);
+      else await addSubscription(data);
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : "Could not save this subscription.");
+      setSaving(false);
+      return;
+    }
+    setSaving(false);
     refresh();
     onClose();
   };
 
   return (
     <>
-      {/* MAIN MODAL */}
-      <div className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center z-50">
-        <div className="w-[90%] max-w-sm max-h-[90vh] flex flex-col rounded-2xl overflow-hidden border border-zinc-700 bg-gradient-to-br from-zinc-900 to-zinc-800 shadow-2xl">
-
-          {/* HEADER */}
-          <div className="flex justify-between items-center px-5 py-4 border-b border-zinc-700">
-            <h2 className="font-semibold text-lg tracking-wide">
-              Add Subscription
-            </h2>
-
-            <button
-              onClick={() => setShowCancelConfirm(true)}
-              className="text-zinc-400 hover:text-white transition"
-            >
-              <X size={18} />
-            </button>
-          </div>
-
-          {/* CONTENT */}
-          <div className="p-5 space-y-4 overflow-y-auto">
-
-            <input
-              placeholder="Subscription Name"
-              className="w-full p-3 bg-zinc-800 rounded-xl outline-none focus:ring-2 focus:ring-purple-500"
-              value={name}
-              onChange={(e) =>
-                setName(e.target.value)
-              }
-            />
-
-            <input
-              placeholder="Amount"
-              type="number"
-              className="w-full p-3 bg-zinc-800 rounded-xl outline-none focus:ring-2 focus:ring-purple-500"
-              value={amount}
-              onChange={(e) =>
-                setAmount(e.target.value)
-              }
-            />
-
-            <select
-              className="w-full p-3 bg-zinc-800 rounded-xl"
-              value={cycle}
-              onChange={(e) =>
-                setCycle(e.target.value)
-              }
-            >
-              <option value="MONTHLY">Monthly</option>
-              <option value="QUARTERLY">Quarterly</option>
-              <option value="YEARLY">Yearly</option>
-            </select>
-
-            <input
-              type="date"
-              className="w-full p-3 bg-zinc-800 rounded-xl"
-              value={renewalDate}
-              onChange={(e) =>
-                setRenewalDate(e.target.value)
-              }
-            />
-
-            {/* Auto Debit */}
-            <div className="flex justify-between items-center bg-zinc-800 p-3 rounded-xl">
-              <span className="text-sm text-zinc-300">
-                Auto Debit
-              </span>
-
-              <button
-                onClick={() =>
-                  setAutoDebit(!autoDebit)
-                }
-                className={`w-11 h-6 rounded-full transition ${
-                  autoDebit
-                    ? "bg-gradient-to-r from-purple-600 to-indigo-600"
-                    : "bg-zinc-600"
-                }`}
-              >
-                <div
-                  className={`h-6 w-6 bg-white rounded-full transition ${
-                    autoDebit
-                      ? "translate-x-5"
-                      : ""
-                  }`}
-                />
-              </button>
-            </div>
-
-            {/* Payment Source */}
-            {autoDebit && (
-              <>
-                <select
-                  className="w-full p-3 bg-zinc-800 rounded-xl"
-                  value={paymentSource}
-                  onChange={(e) =>
-                    setPaymentSource(
-                      e.target.value as any
-                    )
-                  }
-                >
-                  <option value="">
-                    Select Payment Source
-                  </option>
-                  <option value="BANK">
-                    Bank Account
-                  </option>
-                  <option value="CREDIT">
-                    Credit Card
-                  </option>
-                </select>
-
-                {paymentSource === "BANK" && (
-                  <select
-                    className="w-full p-3 bg-zinc-800 rounded-xl"
-                    value={selectedAccount}
-                    onChange={(e) =>
-                      setSelectedAccount(
-                        e.target.value
-                      )
-                    }
-                  >
-                    <option value="">
-                      Select Bank
-                    </option>
-                    {accounts.map((acc) => (
-                      <option
-                        key={acc.id}
-                        value={acc.id}
-                      >
-                        {acc.name}
-                      </option>
-                    ))}
-                  </select>
-                )}
-
-                {paymentSource === "CREDIT" && (
-                  <select
-                    className="w-full p-3 bg-zinc-800 rounded-xl"
-                    value={selectedCard}
-                    onChange={(e) =>
-                      setSelectedCard(
-                        e.target.value
-                      )
-                    }
-                  >
-                    <option value="">
-                      Select Card
-                    </option>
-                    {cards.map((c) => (
-                      <option
-                        key={c.id}
-                        value={c.id}
-                      >
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
-                )}
-              </>
-            )}
-          </div>
-
-          {/* 🔥 GRID BUTTONS */}
-          <div className="p-4 border-t border-zinc-700 bg-zinc-900 grid grid-cols-2 gap-3">
-
-            <button
-              onClick={() => setShowCancelConfirm(true)}
-              className="bg-zinc-700 p-3 rounded-xl hover:bg-zinc-600 transition"
-            >
-              Cancel
-            </button>
-
-            <button
-              onClick={handleSave}
-              className="bg-gradient-to-r from-purple-600 to-indigo-600 p-3 rounded-xl font-medium shadow-lg hover:scale-[1.02] transition"
-            >
-              Save
-            </button>
-          </div>
+      <Sheet
+        onClose={requestClose}
+        title={isEdit ? `Edit ${existing?.name}` : "New subscription"}
+        subtitle={isEdit ? "You'll confirm with your PIN or biometrics" : undefined}
+        icon={isEdit ? <Pencil size={18} /> : <Bell size={20} />}
+        tone="rose"
+        footer={
+          <Button block size="lg" loading={saving} disabled={isEdit && !changes.length} icon={isEdit && changes.length ? <Lock size={15} /> : undefined} onClick={() => void handleSave()}>
+            {isEdit ? (changes.length ? `Save ${changes.length} change${changes.length === 1 ? "" : "s"}` : "No changes yet") : "Save subscription"}
+          </Button>
+        }
+      >
+        <div className="flex items-center gap-3">
+          <Monogram name={name || "New"} size="lg" />
+          <Input autoFocus={!isEdit} placeholder="Subscription name" value={name} onChange={(e) => setName(e.target.value)} />
         </div>
-      </div>
+        {!isEdit && <div className="flex flex-wrap gap-1.5">
+          {popular.map((label) => (
+            <button
+              key={label}
+              type="button"
+              onClick={() => setName(label)}
+              className={`rounded-full border px-3 py-1.5 text-xs transition-colors ${name === label ? "border-rose-400/50 bg-rose-500/20 text-white" : "border-white/[0.07] bg-white/[0.03] text-zinc-400 hover:text-zinc-200"}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>}
 
-      {/* 🔥 CONFIRMATION POPUP */}
+        <AmountInput value={amount} onChange={setAmount} autoFocus={false} tone="rose" />
+
+        <Segmented
+          value={cycle}
+          onChange={setCycle}
+          options={[
+            { value: "MONTHLY", label: "Monthly" },
+            { value: "QUARTERLY", label: "Quarterly" },
+            { value: "YEARLY", label: "Yearly" },
+          ]}
+        />
+
+        <DateField
+          label="Next renewal"
+          value={renewalDate}
+          onChange={setRenewalDate}
+          presets={[
+            { label: "Tomorrow", value: daysFromToday(1) },
+            { label: "In a week", value: daysFromToday(7) },
+            { label: "In a month", value: monthsFromToday(1) },
+          ]}
+        />
+
+        <ToggleRow title="Auto-debit" description="Artha records the payment automatically on each renewal." checked={autoDebit} onChange={setAutoDebit} />
+
+        <AnimatePresence initial={false}>
+          {autoDebit && (
+            <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} className="space-y-3 overflow-hidden">
+              <ChoiceGrid
+                value={paymentSource}
+                onChange={setPaymentSource}
+                options={[
+                  { value: "CREDIT", label: "Credit card", icon: <CardIcon size={18} /> },
+                  { value: "BANK", label: "Bank account", icon: <Landmark size={18} /> },
+                ]}
+              />
+              {paymentSource === "BANK" ? (
+                <Select value={selectedAccount} onChange={(e) => setSelectedAccount(e.target.value)}>
+                  <option value="">Choose bank</option>
+                  {accounts.map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.name}
+                    </option>
+                  ))}
+                </Select>
+              ) : (
+                <Select value={selectedCard} onChange={(e) => setSelectedCard(e.target.value)}>
+                  <option value="">Choose card</option>
+                  {cards.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </Select>
+              )}
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {error && <Notice tone="rose">{error}</Notice>}
+      </Sheet>
+
       {showCancelConfirm && (
-        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center z-[60]">
-          <div className="bg-zinc-900 rounded-2xl p-5 w-[85%] max-w-xs text-center space-y-4 shadow-2xl border border-zinc-700">
-
-            <AlertTriangle className="mx-auto text-yellow-400" size={28} />
-
-            <h3 className="font-semibold text-lg">
-              Discard changes?
-            </h3>
-
-            <p className="text-sm text-zinc-400">
-              Your entered data will be lost.
-            </p>
-
-            <div className="grid grid-cols-2 gap-3 mt-2">
-              <button
-                onClick={() => setShowCancelConfirm(false)}
-                className="bg-zinc-700 p-2 rounded-lg"
-              >
-                Stay
-              </button>
-
-              <button
-                onClick={onClose}
-                className="bg-red-600 p-2 rounded-lg"
-              >
-                Exit
-              </button>
+        <Sheet
+          onClose={() => setShowCancelConfirm(false)}
+          title="Discard changes?"
+          subtitle={isEdit ? "Your edits won't be saved." : "What you've entered will be lost."}
+          tone="amber"
+          size="sm"
+          footer={
+            <div className="grid grid-cols-2 gap-3">
+              <Button variant="secondary" onClick={() => setShowCancelConfirm(false)}>
+                Keep editing
+              </Button>
+              <Button variant="danger" onClick={onClose}>
+                Discard
+              </Button>
             </div>
-          </div>
-        </div>
+          }
+        />
       )}
     </>
   );

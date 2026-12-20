@@ -1,21 +1,110 @@
+@import "@fontsource-variable/inter";
+@import "@fontsource/instrument-serif/400.css";
+@import "@fontsource/instrument-serif/400-italic.css";
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
-/* Outer background (device feel) */
-body {
-  background-color: #18181b; /* zinc-900 */
+@layer base {
+  :root {
+    color-scheme: dark;
+    --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  html,
+  body,
+  #root {
+    min-height: 100%;
+    margin: 0;
+    padding: 0;
+  }
+
+  html {
+    -webkit-text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    @apply bg-ink-950 font-sans text-zinc-100 antialiased;
+    font-feature-settings: "cv11", "ss01", "ss03";
+    overscroll-behavior-y: none;
+  }
+
+  ::selection {
+    background: rgba(139, 124, 255, 0.35);
+  }
+
+  input[type="number"]::-webkit-inner-spin-button,
+  input[type="number"]::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+  input[type="number"] {
+    -moz-appearance: textfield;
+  }
+
+  input[type="date"]::-webkit-calendar-picker-indicator,
+  input[type="month"]::-webkit-calendar-picker-indicator {
+    filter: invert(0.8);
+    opacity: 0.6;
+    cursor: pointer;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.12) transparent;
+  }
 }
 
-/* Remove unwanted spacing */
-html, body, #root {
-  height: 100%;
-  margin: 0;
-  padding: 0;
+@layer components {
+  /* Frosted surface with a hairline top highlight */
+  .glass {
+    @apply relative rounded-3xl border border-white/[0.07] bg-white/[0.035] shadow-card backdrop-blur-xl;
+  }
+  .glass-strong {
+    @apply relative rounded-3xl border border-white/[0.08] bg-ink-850/80 shadow-lift backdrop-blur-2xl;
+  }
+  .hairline-top::before {
+    content: "";
+    position: absolute;
+    inset: 0 12% auto 12%;
+    height: 1px;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.22), transparent);
+    pointer-events: none;
+  }
+
+  .text-gradient {
+    @apply bg-gradient-to-r from-white via-violet-100 to-indigo-200 bg-clip-text text-transparent;
+  }
+  .text-gradient-accent {
+    @apply bg-gradient-to-r from-violet-300 via-indigo-300 to-sky-300 bg-clip-text text-transparent;
+  }
+
+  .eyebrow {
+    @apply text-[11px] font-medium uppercase tracking-[0.18em] text-zinc-500;
+  }
+
+  .num {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum", "cv11";
+  }
+
+  .field {
+    @apply w-full rounded-2xl border border-white/[0.07] bg-white/[0.04] px-4 py-3.5 text-[15px] text-white outline-none transition duration-200 placeholder:text-zinc-500 hover:border-white/[0.12] focus:border-violet-400/60 focus:bg-white/[0.06] focus:ring-4 focus:ring-violet-500/15 read-only:text-violet-200;
+  }
+
+  .noise {
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.5 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+  }
 }
 
-/* App container */
-#root {
-  display: flex;
-  justify-content: center;
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
 }

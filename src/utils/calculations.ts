@@ -1,4 +1,5 @@
-import type { Transaction, FD } from "../db/db";
+import type { Transaction, FD, BankAccount } from "../db/db";
+import { calculateFDMaturityValue } from "./fdCalculations";
 
 export const calculateBalance = (
   transactions: Transaction[],
@@ -13,6 +14,15 @@ export const calculateBalance = (
     if (t.type === "EXPENSE" && t.bankAccountId === accountId)
       balance -= t.amount;
 
+    if (t.type === "CREDIT_REPAY" && t.bankAccountId === accountId)
+      balance -= t.amount;
+
+    if (t.type === "LOAN_DISBURSEMENT" && t.bankAccountId === accountId)
+      balance += t.amount;
+
+    if (t.type === "LOAN_PAYMENT" && t.bankAccountId === accountId)
+      balance -= t.amount;
+
     if (t.type === "TRANSFER" && t.bankAccountId === accountId)
       balance -= t.amount;
 
@@ -25,16 +35,16 @@ export const calculateBalance = (
 
 export const calculateTotalBalance = (
   transactions: Transaction[],
-  fds: FD[] = []
+  bankAccounts: BankAccount[] = [],
+  fds: FD[] = [],
 ) => {
-  let total = 0;
+  const bankTotal = bankAccounts.reduce((sum, account) => sum + calculateBalance(transactions, account.id), 0);
 
-  transactions.forEach((t) => {
-    if (t.type === "INCOME") total += t.amount;
-    if (t.type === "EXPENSE") total -= t.amount;
-  });
-
-  const fdTotal = fds.reduce((sum, fd) => sum + fd.amount, 0);
-
-  return total + fdTotal;
+  const now = Date.now();
+  const fdTotal = fds.reduce((sum, fd) => {
+    if (fd.status !== "ACTIVE") return sum;
+    const estimatedAsOf = Math.min(now, fd.maturityDate);
+    return sum + calculateFDMaturityValue(fd.amount, fd.annualInterestRate ?? 0, fd.createdAt, estimatedAsOf, fd.compoundingFrequency ?? "QUARTERLY");
+  }, 0);
+  return bankTotal + fdTotal;
 };

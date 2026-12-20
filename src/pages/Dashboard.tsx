@@ -1,322 +1,264 @@
-import { useEffect, useState } from "react";
-import {
-  WalletCards,
-  Repeat,
-  Sparkles,
-  TrendingUp,
-  Landmark,
-  Bell,
-} from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { motion } from "framer-motion";
+import { WalletCards, Repeat, BadgeCheck, Landmark, Bell, HandCoins, Lock, Settings as SettingsIcon, ChevronRight, ArrowUpRight, Sparkles, AlertTriangle } from "lucide-react";
 import { getTransactions } from "../services/transactionService";
-import {
-  getCreditCards,
-  getMonthlyCreditSpendLimit,
-} from "../services/accountService";
+import { getCreditLimitGroups, getAccounts, getCreditCards, getMonthlyCreditSpendLimit } from "../services/accountService";
 import { getFDs } from "../services/fdService";
-import { calculateTotalBalance } from "../utils/calculations";
-import {
-  calculateTotalCreditUsed,
-  calculateTotalCreditLimit,
-  calculateCreditUtilization,
-} from "../utils/creditCalculations";
+import { getSubscriptions } from "../services/subscriptionService";
+import { getLoans } from "../services/loanService";
+import { calculateBalance, calculateTotalBalance } from "../utils/calculations";
+import { calculateCardDues, calculateCreditSpendSince, calculateTotalCreditLimit, calculateCreditUtilization, startOfMonth } from "../utils/creditCalculations";
 import { useFinanceStore } from "../store/useFinanceStore";
 import TransferModal from "../components/accounts/TransferModal";
 import SpendModal from "../components/dashboard/SpendModal";
-import { runSubscriptionEngine } from "../utils/subscriptionEngine";
+import TransactionItem from "../components/transactions/TransactionItem";
+import { hasFailedRenewal } from "../utils/subscriptionEngine";
+import { useLockStore } from "../security/useLockStore";
+import type { BankAccount, CreditCard, Transaction } from "../db/db";
+import AnimatedNumber from "../components/ui/AnimatedNumber";
+import TiltCard from "../components/ui/TiltCard";
+import { Card, IconButton, Item, Ring, SectionTitle, Stagger, rise } from "../components/ui/primitives";
+import { formatCompactINR, formatINR, greeting } from "../components/ui/format";
 
 export default function Dashboard() {
-  const [netWorth, setNetWorth] = useState(0);
+  const [assets, setAssets] = useState(0);
+  const [bankTotal, setBankTotal] = useState(0);
   const [creditUsed, setCreditUsed] = useState(0);
+  const [activeCreditUsed, setActiveCreditUsed] = useState(0);
+  const [monthSpend, setMonthSpend] = useState(0);
+  const [failedSubs, setFailedSubs] = useState<string[]>([]);
   const [creditLimit, setCreditLimit] = useState(0);
   const [plannedLimit, setPlannedLimit] = useState(0);
+  const [counts, setCounts] = useState({ fds: 0, subs: 0, loans: 0 });
+  const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [accounts, setAccounts] = useState<BankAccount[]>([]);
+  const [cards, setCards] = useState<CreditCard[]>([]);
 
-  const [showTransfer, setShowTransfer] =
-    useState(false);
-  const [showSpend, setShowSpend] =
-    useState(false);
+  const [showTransfer, setShowTransfer] = useState(false);
+  const [showSpend, setShowSpend] = useState(false);
+  const [showCreditRepay, setShowCreditRepay] = useState(false);
 
-  const refreshKey = useFinanceStore(
-    (s) => s.refreshKey
-  );
-
-const setPage = useFinanceStore((s) => s.setPage);
-
-  // ✅ RUN ENGINE ONLY ONCE
-  useEffect(() => {
-    runSubscriptionEngine();
-  }, []);
+  const refreshKey = useFinanceStore((s) => s.refreshKey);
+  const setPage = useFinanceStore((s) => s.setPage);
+  const lockApp = useLockStore((s) => s.lock);
 
   useEffect(() => {
     const load = async () => {
-      const transactions =
-        await getTransactions();
-      const cards =
-        await getCreditCards();
-      const fds = await getFDs();
-      
-      const monthlyLimit =
-        await getMonthlyCreditSpendLimit();
+      const [allTransactions, allAccounts, allCards, limitGroups, fds, monthlyLimit, subs, loans] = await Promise.all([
+        getTransactions(),
+        getAccounts(true),
+        getCreditCards(true),
+        getCreditLimitGroups(),
+        getFDs(),
+        getMonthlyCreditSpendLimit(),
+        getSubscriptions(),
+        getLoans(),
+      ]);
 
-      const totalAssets =
-        calculateTotalBalance(
-          transactions,
-          fds
-        );
-
-      const totalCreditUsed =
-        calculateTotalCreditUsed(
-          transactions
-        );
-
-      const totalCreditLimit =
-        calculateTotalCreditLimit(
-          cards
-        );
-
-      setNetWorth(totalAssets);
-      setCreditUsed(totalCreditUsed);
-      setCreditLimit(totalCreditLimit);
+      const dues = calculateCardDues(allTransactions, allCards);
+      setAssets(calculateTotalBalance(allTransactions, allAccounts, fds));
+      setBankTotal(allAccounts.reduce((sum, account) => sum + calculateBalance(allTransactions, account.id), 0));
+      // You still owe dues on a closed card, but utilization only compares active cards with active limits.
+      setCreditUsed(dues.total);
+      setActiveCreditUsed(dues.active);
+      setMonthSpend(calculateCreditSpendSince(allTransactions, startOfMonth()));
+      setFailedSubs(subs.filter(hasFailedRenewal).map((sub) => sub.name));
+      setCreditLimit(calculateTotalCreditLimit(allCards.filter((card) => card.status !== "CLOSED"), limitGroups));
       setPlannedLimit(monthlyLimit);
+      setCounts({
+        fds: fds.filter((fd) => fd.status === "ACTIVE").length,
+        subs: subs.length,
+        loans: loans.filter((loan) => loan.status === "ACTIVE").length,
+      });
+      setTransactions(allTransactions);
+      setAccounts(allAccounts);
+      setCards(allCards);
     };
-
-    load();
+    void load();
   }, [refreshKey]);
 
-  const totalUtilization =
-    calculateCreditUtilization(
-      creditUsed,
-      creditLimit
-    );
+  const totalUtilization = calculateCreditUtilization(activeCreditUsed, creditLimit);
+  const plannedUtilization = calculateCreditUtilization(monthSpend, plannedLimit);
+  const fdValue = assets - bankTotal;
+  // Net worth = total bank balance + FD value. Dues are shown alongside, not subtracted.
+  const netWorth = assets;
+  const recent = useMemo(() => [...transactions].sort((a, b) => b.createdAt - a.createdAt).slice(0, 5), [transactions]);
+  const fmt = useCallback((value: number) => formatINR(value, 0), []);
 
-  const plannedUtilization =
-    calculateCreditUtilization(
-      creditUsed,
-      plannedLimit
-    );
+  const today = new Date().toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long" });
+
+  const actions = [
+    { label: "Spend", icon: WalletCards, onClick: () => setShowSpend(true), gradient: "from-rose-500 to-orange-400", glow: "shadow-rose-500/40" },
+    { label: "Transfer", icon: Repeat, onClick: () => setShowTransfer(true), gradient: "from-sky-500 to-indigo-500", glow: "shadow-sky-500/40" },
+    { label: "Repay", icon: BadgeCheck, onClick: () => setShowCreditRepay(true), gradient: "from-emerald-400 to-teal-500", glow: "shadow-emerald-500/40" },
+  ];
+
+  const explore = [
+    { label: "Fixed deposits", sub: counts.fds ? `${counts.fds} active` : "Grow savings", icon: Landmark, page: "fds" as const, tint: "from-violet-500/30 to-indigo-500/5 text-violet-200" },
+    { label: "Subscriptions", sub: counts.subs ? `${counts.subs} tracked` : "Track renewals", icon: Bell, page: "subs" as const, tint: "from-pink-500/30 to-fuchsia-500/5 text-pink-200" },
+    { label: "Loans", sub: counts.loans ? `${counts.loans} active` : "Track EMIs", icon: HandCoins, page: "loans" as const, tint: "from-emerald-500/30 to-teal-500/5 text-emerald-200" },
+  ];
 
   return (
-    <div className="p-4 space-y-4 pb-24">
-      {/* ✨ HERO */}
-      <div className="relative overflow-hidden rounded-3xl border border-zinc-800 bg-gradient-to-br from-zinc-900 via-zinc-800 to-zinc-900 p-5 shadow-xl">
-        <div className="absolute inset-0 bg-white/[0.03] blur-3xl" />
-
-        <div className="relative z-10 flex items-center justify-between">
-          <div>
-            <p className="text-xs text-zinc-400 tracking-wide">
-              Hi Raj 👋
-            </p>
-
-            <h2 className="text-xl font-semibold mt-1">
-              Welcome to Artha
-            </h2>
-
-            <p className="text-sm text-zinc-400 mt-1">
-              Your Personal Finance OS 🚀
-            </p>
-          </div>
-
-          <Sparkles className="text-violet-400" />
+    <Stagger className="space-y-6">
+      {/* Greeting */}
+      <motion.header variants={rise} className="flex items-center justify-between pt-2">
+        <div>
+          <p className="eyebrow">{today}</p>
+          <h1 className="mt-1.5 text-[26px] font-semibold tracking-[-0.02em] text-white">
+            {greeting()}, <span className="font-display text-[30px] font-normal italic text-gradient-accent">Raj</span>
+          </h1>
         </div>
-      </div>
-
-      {/* 💎 NET WORTH */}
-      <div className="relative overflow-hidden rounded-3xl p-5 shadow-2xl bg-gradient-to-br from-violet-600 via-indigo-500 to-blue-500">
-        <div className="absolute inset-0 bg-white/10 blur-3xl opacity-30" />
-
-        <div className="relative z-10 flex justify-between items-start">
-          <div>
-            <p className="text-sm opacity-80">
-              Net Worth
-            </p>
-
-            <h1 className="text-3xl font-bold mt-2">
-              ₹
-              {netWorth.toLocaleString(
-                "en-IN"
-              )}
-            </h1>
-
-            <p className="text-xs mt-2 opacity-80">
-              Total Bank + FD Value
-            </p>
-          </div>
-
-          <TrendingUp size={22} />
+        <div className="flex gap-2">
+          <IconButton label="Lock Artha" onClick={lockApp}>
+            <Lock size={17} />
+          </IconButton>
+          <IconButton label="Settings" onClick={() => setPage("settings")}>
+            <SettingsIcon size={18} />
+          </IconButton>
         </div>
-      </div>
+      </motion.header>
 
-      {/* ⚡ QUICK ACTIONS */}
-      <div className="grid grid-cols-2 gap-3">
-        <button
-          onClick={() =>
-            setShowSpend(true)
-          }
-          className="group bg-gradient-to-r from-red-600 to-red-500 p-4 rounded-2xl font-semibold shadow-xl transition-all duration-300 hover:scale-[1.02] active:scale-95 flex items-center justify-center gap-2"
-        >
-          <WalletCards
-            size={18}
-            className="group-hover:rotate-6 transition-all"
-          />
-          Spend
-        </button>
+      {/* Net worth hero */}
+      <TiltCard className="rounded-[2rem] shadow-glow">
+        <div className="absolute inset-0 bg-[linear-gradient(135deg,#6d4aff_0%,#4f46e5_38%,#1e3a8a_75%,#0c4a6e_100%)]" />
+        <div className="absolute -right-20 -top-24 h-64 w-64 rounded-full bg-fuchsia-400/40 blur-3xl" />
+        <div className="absolute -bottom-24 -left-10 h-56 w-56 rounded-full bg-sky-400/30 blur-3xl" />
+        <div className="noise absolute inset-0 opacity-[0.12] mix-blend-overlay" />
+        <div className="absolute inset-0 rounded-[2rem] ring-1 ring-inset ring-white/20" />
 
-        <button
-          onClick={() =>
-            setShowTransfer(true)
-          }
-          className="group bg-gradient-to-r from-blue-600 to-blue-500 p-4 rounded-2xl font-semibold shadow-xl transition-all duration-300 hover:scale-[1.02] active:scale-95 flex items-center justify-center gap-2"
-        >
-          <Repeat
-            size={18}
-            className="group-hover:rotate-12 transition-all"
-          />
-          Transfer
-        </button>
-      </div>
+        <div className="relative p-6">
+          <div className="flex items-center justify-between">
+            <p className="flex items-center gap-2 text-sm font-medium text-white/80">
+              <Sparkles size={14} /> Net worth
+            </p>
+            <span className="rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-medium text-white/90 backdrop-blur">Bank + FDs</span>
+          </div>
+          <p className="mt-4 text-[42px] font-semibold leading-none tracking-[-0.03em] text-white drop-shadow-[0_2px_20px_rgba(0,0,0,0.25)]">
+            <AnimatedNumber value={netWorth} format={fmt} />
+          </p>
+          <div className="mt-7 grid grid-cols-3 gap-2">
+            {[
+              { label: "In banks", value: bankTotal },
+              { label: "In FDs", value: fdValue },
+              { label: "Card dues", value: creditUsed },
+            ].map((item) => (
+              <div key={item.label} className="rounded-2xl bg-black/15 px-3 py-2.5 ring-1 ring-inset ring-white/10 backdrop-blur-sm">
+                <p className="text-[10px] font-medium uppercase tracking-wider text-white/60">{item.label}</p>
+                <p className="num mt-0.5 truncate text-sm font-semibold text-white">{formatCompactINR(item.value)}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      </TiltCard>
 
-      {/* 🔥 MODALS */}
-      {showSpend && (
-        <SpendModal
-          onClose={() =>
-            setShowSpend(false)
-          }
-        />
+      {failedSubs.length > 0 && (
+        <Item>
+          <button onClick={() => setPage("subs")} className="flex w-full items-center gap-3 rounded-2xl border border-rose-400/20 bg-rose-500/[0.08] p-3.5 text-left text-sm text-rose-200">
+            <AlertTriangle size={16} className="shrink-0" />
+            <span className="flex-1">
+              {failedSubs.join(", ")} {failedSubs.length === 1 ? "renewal" : "renewals"} couldn't be charged
+            </span>
+            <ChevronRight size={16} />
+          </button>
+        </Item>
       )}
 
-      {showTransfer && (
-        <TransferModal
-          onClose={() =>
-            setShowTransfer(false)
-          }
-        />
-      )}
-
-      {/* 💳 CREDIT OVERVIEW */}
-      <div className="rounded-3xl border border-zinc-800 bg-gradient-to-br from-zinc-900 to-zinc-800 p-5 shadow-xl space-y-5">
-        <div className="flex justify-between items-center">
-          <p className="text-sm text-zinc-400">
-            Credit Overview
-          </p>
-
-          <p className="text-sm font-semibold">
-            ₹
-            {creditUsed.toLocaleString(
-              "en-IN"
-            )}
-          </p>
-        </div>
-
-        {/* 🟡 MONTHLY PLAN */}
-        <div className="rounded-2xl bg-zinc-950/40 p-4 space-y-2 border border-zinc-800">
-          <div className="flex justify-between text-sm">
-            <span className="text-zinc-300">
-              Planned Monthly Limit
-            </span>
-            <span className="font-medium">
-              ₹
-              {plannedLimit.toLocaleString(
-                "en-IN"
-              )}
-            </span>
-          </div>
-
-          <div className="w-full h-2 bg-zinc-700 rounded-full overflow-hidden">
-            <div
-              className={`h-full rounded-full transition-all ${
-                plannedUtilization >
-                100
-                  ? "bg-red-500"
-                  : "bg-yellow-500"
-              }`}
-              style={{
-                width: `${Math.min(
-                  plannedUtilization,
-                  100
-                )}%`,
-              }}
-            />
-          </div>
-
-          <p
-            className={`text-sm ${
-              plannedUtilization >
-              100
-                ? "text-red-400"
-                : "text-yellow-400"
-            }`}
+      {/* Quick actions */}
+      <Item className="grid grid-cols-3 gap-3">
+        {actions.map(({ label, icon: Icon, onClick, gradient, glow }) => (
+          <motion.button
+            key={label}
+            onClick={onClick}
+            whileHover={{ y: -3 }}
+            whileTap={{ scale: 0.93 }}
+            className="glass group flex flex-col items-center gap-2.5 rounded-3xl py-4"
           >
-            {plannedUtilization.toFixed(
-              1
-            )}
-            % of plan used
-          </p>
+            <span className={`grid h-12 w-12 place-items-center rounded-2xl bg-gradient-to-br ${gradient} text-white shadow-lg ${glow} transition-transform duration-300 group-hover:scale-110 group-hover:rotate-[-6deg]`}>
+              <Icon size={20} />
+            </span>
+            <span className="text-[13px] font-medium text-zinc-200">{label}</span>
+          </motion.button>
+        ))}
+      </Item>
+
+      {/* Credit health */}
+      <SectionTitle action={<button onClick={() => setPage("credit")} className="flex items-center gap-0.5 text-xs font-medium text-violet-300">Cards <ChevronRight size={14} /></button>}>
+        Credit health
+      </SectionTitle>
+      <Card glow={totalUtilization > 30 ? "rose" : "emerald"} className="!p-5">
+        <div className="flex items-center justify-between">
+          <div>
+            <p className="text-sm text-zinc-400">Outstanding</p>
+            <p className="mt-1 text-2xl font-semibold tracking-tight">
+              <AnimatedNumber value={creditUsed} format={fmt} />
+            </p>
+          </div>
+          <span className={`rounded-full px-2.5 py-1 text-[11px] font-medium ${totalUtilization > 30 ? "bg-rose-500/15 text-rose-300" : "bg-emerald-500/15 text-emerald-300"}`}>
+            {totalUtilization > 30 ? "Above 30% guide" : "Healthy"}
+          </span>
         </div>
+        <div className="mt-5 grid grid-cols-2 gap-3">
+          {[
+            { label: "of plan this month", sub: plannedLimit ? `${formatCompactINR(monthSpend)} / ${formatCompactINR(plannedLimit)}` : "No plan set", value: plannedUtilization, tone: plannedUtilization > 100 ? ("rose" as const) : ("amber" as const) },
+            { label: "of total limit", sub: formatCompactINR(creditLimit), value: totalUtilization, tone: totalUtilization > 30 ? ("rose" as const) : ("emerald" as const) },
+          ].map((ring) => (
+            <div key={ring.label} className="flex flex-col items-center gap-2 rounded-2xl border border-white/[0.06] bg-black/20 px-2 py-4">
+              <Ring value={ring.value} size={76} stroke={7} tone={ring.tone}>
+                <span className="num text-[15px] font-semibold">{Math.round(ring.value)}%</span>
+              </Ring>
+              <div className="text-center">
+                <p className="text-xs text-zinc-400">{ring.label}</p>
+                <p className="num mt-0.5 text-xs font-medium text-zinc-500">{ring.sub}</p>
+              </div>
+            </div>
+          ))}
+        </div>
+      </Card>
 
-        {/* 🟢 TOTAL CREDIT */}
-        <div className="rounded-2xl bg-zinc-950/40 p-4 space-y-2 border border-zinc-800">
-          <div className="flex justify-between text-sm">
-            <span className="text-zinc-300">
-              Total Card Limit
-            </span>
-            <span className="font-medium">
-              ₹
-              {creditLimit.toLocaleString(
-                "en-IN"
-              )}
-            </span>
-          </div>
-
-          <div className="w-full h-2 bg-zinc-700 rounded-full overflow-hidden">
-            <div
-              className={`h-full rounded-full transition-all ${
-                totalUtilization >
-                30
-                  ? "bg-red-500"
-                  : "bg-green-500"
-              }`}
-              style={{
-                width: `${Math.min(
-                  totalUtilization,
-                  100
-                )}%`,
-              }}
-            />
-          </div>
-
-          <p
-            className={`text-sm ${
-              totalUtilization >
-              30
-                ? "text-red-400"
-                : "text-green-400"
-            }`}
+      {/* Explore */}
+      <SectionTitle>Your money</SectionTitle>
+      <Item className="grid grid-cols-3 gap-3">
+        {explore.map(({ label, sub, icon: Icon, page, tint }) => (
+          <motion.button
+            key={label}
+            onClick={() => setPage(page)}
+            whileHover={{ y: -3 }}
+            whileTap={{ scale: 0.95 }}
+            className="glass hairline-top flex flex-col items-start gap-3 rounded-3xl p-4 text-left"
           >
-            {totalUtilization.toFixed(
-              1
-            )}
-            % total utilization
-          </p>
-        </div>
-      </div>
+            <span className={`grid h-10 w-10 place-items-center rounded-2xl border border-white/10 bg-gradient-to-b ${tint}`}>
+              <Icon size={18} />
+            </span>
+            <span className="min-w-0">
+              <span className="block truncate text-[13px] font-medium text-white">{label}</span>
+              <span className="mt-0.5 block truncate text-[11px] text-zinc-500">{sub}</span>
+            </span>
+          </motion.button>
+        ))}
+      </Item>
 
-      {/* 🆕 NEW SECTION: FDs + Subs */}
-      <div className="grid grid-cols-2 gap-3">
-        <button
-          onClick={() => setPage("fds")}
-          className="group bg-gradient-to-r from-indigo-600 to-blue-600 p-4 rounded-2xl font-semibold shadow-xl transition-all hover:scale-[1.02] active:scale-95 flex items-center justify-center gap-2"
-        >
-          <Landmark size={18} className="group-hover:scale-110 transition" />
-          My FDs
-        </button>
+      {/* Recent activity */}
+      <SectionTitle action={<button onClick={() => setPage("transactions")} className="flex items-center gap-0.5 text-xs font-medium text-violet-300">See all <ChevronRight size={14} /></button>}>
+        Recent activity
+      </SectionTitle>
+      <Card className="!p-2">
+        {recent.length ? (
+          <Stagger>
+            {recent.map((t) => (
+              <TransactionItem key={t.id} t={t} accounts={accounts} cards={cards} showDate />
+            ))}
+          </Stagger>
+        ) : (
+          <div className="flex items-center gap-3 p-4 text-sm text-zinc-500">
+            <ArrowUpRight size={16} /> Your latest transactions will appear here.
+          </div>
+        )}
+      </Card>
 
-        <button
-          onClick={() => setPage("subs")}
-          className="group bg-gradient-to-r from-purple-600 to-pink-600 p-4 rounded-2xl font-semibold shadow-xl transition-all hover:scale-[1.02] active:scale-95 flex items-center justify-center gap-2"
-        >
-          <Bell size={18} className="group-hover:scale-110 transition" />
-          My Subs
-        </button>
-      </div>
-    </div>
+      {showSpend && <SpendModal onClose={() => setShowSpend(false)} />}
+      {showCreditRepay && <SpendModal initialMode="CREDIT_REPAY" modeLocked onClose={() => setShowCreditRepay(false)} />}
+      {showTransfer && <TransferModal onClose={() => setShowTransfer(false)} />}
+    </Stagger>
   );
 }

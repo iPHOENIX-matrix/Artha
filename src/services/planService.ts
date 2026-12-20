@@ -1,5 +1,5 @@
 import { db } from "../db/db";
-import { v4 as uuidv4 } from "uuid";
+import { calculateBalance } from "../utils/calculations";
 
 /* =========================
    📦 TYPES
@@ -12,6 +12,7 @@ export interface Plan {
   savedAmount: number;
   createdAt: number;
   targetDate?: number; // ✅ already supported
+  status?: "ACTIVE" | "COMPLETED" | "POSTPONED" | "CANCELLED";
 }
 
 export interface PlanTransaction {
@@ -40,14 +41,50 @@ export const createPlan = async ({
   targetAmount: number;
   targetDate?: number;
 }) => {
+  if (!title.trim()) throw new Error("Give the goal a name.");
+  if (!Number.isFinite(targetAmount) || targetAmount <= 0) throw new Error("Enter a target above zero.");
+  if (targetDate !== undefined && !Number.isFinite(targetDate)) throw new Error("Choose a valid target month.");
   await db.plans.add({
-    id: uuidv4(),
+    id: crypto.randomUUID(),
     title,
     targetAmount,
     savedAmount: 0,
     createdAt: Date.now(),
     targetDate,
+    status: "ACTIVE",
   });
+};
+
+export const updatePlanStatus = async (
+  planId: string,
+  status: NonNullable<Plan["status"]>,
+  targetDate?: number,
+) => {
+  const updates: Partial<Plan> = { status };
+  if (status === "POSTPONED" && targetDate !== undefined) updates.targetDate = targetDate;
+  await db.plans.update(planId, updates);
+};
+
+const isOpen = (plan: Plan) => !plan.status || plan.status === "ACTIVE" || plan.status === "POSTPONED";
+const money = (value: number) => `₹${Math.max(0, value).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+
+/**
+ * How much of a bank account is free to earmark, and how much a given goal has earmarked there.
+ * Only open goals hold money; completed or cancelled goals have released theirs.
+ */
+export const getEarmarkInfo = async (bankAccountId: string, planId?: string) => {
+  const [transactions, plans, planTxns] = await Promise.all([db.transactions.toArray(), db.plans.toArray(), db.planTransactions.toArray()]);
+  const openIds = new Set(plans.filter(isOpen).map((p) => p.id));
+  let earmarked = 0;
+  let inThisPlan = 0;
+  for (const t of planTxns) {
+    if (t.bankAccountId !== bankAccountId) continue;
+    const signed = t.type === "SAVE" ? t.amount : -t.amount;
+    if (openIds.has(t.planId)) earmarked += signed;
+    if (t.planId === planId) inThisPlan += signed;
+  }
+  const balance = calculateBalance(transactions, bankAccountId);
+  return { balance, earmarked, free: balance - earmarked, inThisPlan: Math.max(0, inThisPlan) };
 };
 
 export const addToPlan = async ({
@@ -59,20 +96,22 @@ export const addToPlan = async ({
   amount: number;
   bankAccountId: string;
 }) => {
-  const plan = await db.plans.get(planId);
-  if (!plan) return;
+  if (!Number.isFinite(amount) || amount <= 0) throw new Error("Enter an amount greater than zero.");
+  await db.transaction("rw", [db.plans, db.planTransactions, db.transactions], async () => {
+    const plan = await db.plans.get(planId);
+    if (!plan) throw new Error("Goal not found.");
+    const { free } = await getEarmarkInfo(bankAccountId, planId);
+    if (amount > free + 0.005) throw new Error(`Only ${money(free)} in this account isn't already set aside.`);
 
-  await db.planTransactions.add({
-    id: uuidv4(),
-    planId,
-    amount,
-    bankAccountId,
-    type: "SAVE",
-    createdAt: Date.now(),
-  });
-
-  await db.plans.update(planId, {
-    savedAmount: plan.savedAmount + amount,
+    await db.planTransactions.add({
+      id: crypto.randomUUID(),
+      planId,
+      amount,
+      bankAccountId,
+      type: "SAVE",
+      createdAt: Date.now(),
+    });
+    await db.plans.update(planId, { savedAmount: plan.savedAmount + amount });
   });
 };
 
@@ -85,20 +124,23 @@ export const withdrawFromPlan = async ({
   amount: number;
   bankAccountId: string;
 }) => {
-  const plan = await db.plans.get(planId);
-  if (!plan) return;
+  if (!Number.isFinite(amount) || amount <= 0) throw new Error("Enter an amount greater than zero.");
+  await db.transaction("rw", [db.plans, db.planTransactions, db.transactions], async () => {
+    const plan = await db.plans.get(planId);
+    if (!plan) throw new Error("Goal not found.");
+    if (amount > plan.savedAmount + 0.005) throw new Error(`This goal only has ${money(plan.savedAmount)} saved.`);
+    const { inThisPlan } = await getEarmarkInfo(bankAccountId, planId);
+    if (amount > inThisPlan + 0.005) throw new Error(`This goal has ${money(inThisPlan)} set aside in that account. Pick the account the money was saved from.`);
 
-  await db.planTransactions.add({
-    id: uuidv4(),
-    planId,
-    amount,
-    bankAccountId,
-    type: "WITHDRAW",
-    createdAt: Date.now(),
-  });
-
-  await db.plans.update(planId, {
-    savedAmount: Math.max(0, plan.savedAmount - amount),
+    await db.planTransactions.add({
+      id: crypto.randomUUID(),
+      planId,
+      amount,
+      bankAccountId,
+      type: "WITHDRAW",
+      createdAt: Date.now(),
+    });
+    await db.plans.update(planId, { savedAmount: plan.savedAmount - amount });
   });
 };
 
@@ -114,24 +156,27 @@ export const getPlanTransactions = async (planId: string) => {
 ========================= */
 
 export const deletePlanTransaction = async (txnId: string) => {
-  const txn = await db.planTransactions.get(txnId);
-  if (!txn) return;
-
-  const plan = await db.plans.get(txn.planId);
-  if (!plan) return;
-
-  // Reverse effect
-  let updatedAmount = plan.savedAmount;
-
-  if (txn.type === "SAVE") {
-    updatedAmount -= txn.amount;
-  } else {
-    updatedAmount += txn.amount;
-  }
-
-  await db.plans.update(txn.planId, {
-    savedAmount: Math.max(0, updatedAmount),
+  await db.transaction("rw", [db.plans, db.planTransactions, db.transactions], async () => {
+    const txn = await db.planTransactions.get(txnId);
+    if (!txn) return;
+    const plan = await db.plans.get(txn.planId);
+    if (!plan) {
+      await db.planTransactions.delete(txnId);
+      return;
+    }
+    const remaining = (await db.planTransactions.where("planId").equals(plan.id).toArray()).filter((t) => t.id !== txnId);
+    // What this goal would still hold in that account without this entry. Below zero means a later
+    // withdrawal took out money that only this entry put in.
+    const inAccount = remaining.filter((t) => t.bankAccountId === txn.bankAccountId).reduce((s, t) => s + (t.type === "SAVE" ? t.amount : -t.amount), 0);
+    if (inAccount < -0.005) throw new Error("Money from this entry was withdrawn later. Delete that withdrawal first.");
+    if (txn.type === "WITHDRAW" && isOpen(plan)) {
+      // Undoing a withdrawal sets that money aside again, so it must still be free in the account.
+      const { free } = await getEarmarkInfo(txn.bankAccountId, plan.id);
+      if (txn.amount > free + 0.005) throw new Error(`Undoing this would set aside ${money(txn.amount)}, but only ${money(free)} is free in that account.`);
+    }
+    await db.planTransactions.delete(txnId);
+    // Recompute from the entries themselves so the goal's total can never drift from its history.
+    const saved = remaining.reduce((s, t) => s + (t.type === "SAVE" ? t.amount : -t.amount), 0);
+    await db.plans.update(plan.id, { savedAmount: Math.max(0, Math.round(saved * 100) / 100) });
   });
-
-  await db.planTransactions.delete(txnId);
 };
