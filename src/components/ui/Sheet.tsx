@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type FocusEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion, type PanInfo } from "framer-motion";
 import { X } from "lucide-react";
@@ -51,6 +51,31 @@ export default function Sheet({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
+  // Follow the visible area. When the iPhone keyboard opens, the layout viewport stays full height
+  // while the visible part shrinks and scrolls, so a plain `fixed inset-0` sheet ends up half hidden.
+  const [view, setView] = useState<{ top: number; height: number } | null>(null);
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!open || !viewport) return;
+    const update = () => setView({ top: viewport.offsetTop, height: viewport.height });
+    update();
+    viewport.addEventListener("resize", update);
+    viewport.addEventListener("scroll", update);
+    return () => {
+      viewport.removeEventListener("resize", update);
+      viewport.removeEventListener("scroll", update);
+      setView(null);
+    };
+  }, [open]);
+  const keyboardOpen = !!view && window.innerHeight - view.height > 120;
+
+  // Keep the field being typed in visible inside the sheet once the keyboard has settled.
+  const onFocusIn = (event: FocusEvent<HTMLDivElement>) => {
+    const target = event.target as HTMLElement;
+    if (!isTypingTarget(target)) return;
+    window.setTimeout(() => target.scrollIntoView({ block: "nearest", behavior: "smooth" }), 320);
+  };
+
   const glow = {
     violet: "from-violet-500/25",
     emerald: "from-emerald-500/25",
@@ -68,7 +93,10 @@ export default function Sheet({
   return createPortal(
     <AnimatePresence>
       {open && (
-        <div className="fixed inset-0 z-[80] flex items-end justify-center sm:items-center sm:p-6">
+        <div
+          className="fixed inset-0 z-[80] flex items-end justify-center sm:items-center sm:p-6"
+          style={view ? { top: view.top, height: view.height, bottom: "auto" } : undefined}
+        >
           <motion.div
             className="absolute inset-0 bg-black/60 backdrop-blur-md"
             initial={{ opacity: 0 }}
@@ -80,6 +108,8 @@ export default function Sheet({
           <motion.div
             role="dialog"
             aria-modal="true"
+            onFocus={onFocusIn}
+            style={keyboardOpen && view ? { maxHeight: view.height - 8 } : undefined}
             className={`relative flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-[2rem] border border-white/[0.08] bg-ink-850/95 shadow-lift backdrop-blur-2xl sm:rounded-[2rem] ${width}`}
             initial={{ y: "100%", opacity: 0.6 }}
             animate={{ y: 0, opacity: 1 }}
@@ -137,7 +167,7 @@ export default function Sheet({
             )}
 
             {footer && (
-              <div className="relative border-t border-white/[0.06] bg-ink-900/60 px-6 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-4 sm:pb-5">
+              <div className={`relative border-t border-white/[0.06] bg-ink-900/60 px-6 pt-4 sm:pb-5 ${keyboardOpen ? "pb-3" : "pb-[calc(1rem+env(safe-area-inset-bottom))]"}`}>
                 {footer}
               </div>
             )}
@@ -148,3 +178,6 @@ export default function Sheet({
     document.body,
   );
 }
+
+const isTypingTarget = (element: HTMLElement) =>
+  element.tagName === "TEXTAREA" || (element.tagName === "INPUT" && !["checkbox", "radio", "button", "submit"].includes((element as HTMLInputElement).type));

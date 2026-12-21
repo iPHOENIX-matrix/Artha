@@ -208,19 +208,26 @@ export function Field({ label, hint, children, className = "" }: { label?: React
   );
 }
 
+/**
+ * True on phones and tablets. There, focusing a field on open pops the on-screen keyboard
+ * before the sheet has even arrived, so fields wait for a tap instead.
+ */
+export const isTouchDevice = () => typeof window !== "undefined" && !!window.matchMedia?.("(pointer: coarse)").matches;
+
 export const Input = forwardRef<HTMLInputElement, ComponentProps<"input"> & { prefix?: ReactNode }>(function Input(
-  { className = "", prefix, ...rest },
+  { className = "", prefix, autoFocus, ...rest },
   ref,
 ) {
+  const focusOnOpen = autoFocus && !isTouchDevice();
   if (prefix) {
     return (
       <div className="relative">
         <span className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-[15px] text-zinc-500">{prefix}</span>
-        <input ref={ref} className={`field pl-9 ${className}`} {...rest} />
+        <input ref={ref} autoFocus={focusOnOpen} className={`field pl-9 ${className}`} {...rest} />
       </div>
     );
   }
-  return <input ref={ref} className={`field ${className}`} {...rest} />;
+  return <input ref={ref} autoFocus={focusOnOpen} className={`field ${className}`} {...rest} />;
 });
 
 /** Large centered amount entry used at the top of money sheets. */
@@ -230,7 +237,7 @@ export function AmountInput({ value, onChange, autoFocus = true, tone = "violet"
     <div className="flex items-baseline justify-center gap-1 py-3">
       <span className="text-3xl font-light text-zinc-500">₹</span>
       <input
-        autoFocus={autoFocus}
+        autoFocus={autoFocus && !isTouchDevice()}
         inputMode="decimal"
         type="number"
         min="0"
