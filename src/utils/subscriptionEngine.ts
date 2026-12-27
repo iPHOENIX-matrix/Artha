@@ -23,7 +23,7 @@ type Step = "charged" | "done" | "failed";
 const processOneCycle = (subscriptionId: string) =>
   db.transaction("rw", [db.subscriptions, db.transactions, db.accounts, db.creditCards, db.creditLimitGroups], async (): Promise<Step> => {
     const sub = await db.subscriptions.get(subscriptionId);
-    if (!sub || !sub.autoDebit || sub.renewalDate > Date.now()) return "done";
+    if (!sub || isPaused(sub) || !sub.autoDebit || sub.renewalDate > Date.now()) return "done";
 
     const advance = () =>
       db.subscriptions.update(sub.id, {
@@ -80,8 +80,25 @@ const processOneCycle = (subscriptionId: string) =>
 
 let running: Promise<number> | null = null;
 
+/** Paused subscriptions whose resume day has come are switched back on, with billing restarting that day. */
+const resumeDue = async () => {
+  const now = Date.now();
+  const due = (await db.subscriptions.toArray()).filter((sub) => isPaused(sub) && sub.resumeOn !== undefined && sub.resumeOn <= now);
+  for (const sub of due) {
+    await db.subscriptions.update(sub.id, {
+      pausedAt: undefined,
+      resumeOn: undefined,
+      renewalDate: sub.resumeOn,
+      renewalDay: new Date(sub.resumeOn!).getDate(),
+      failedRenewalDate: undefined,
+      failureReason: undefined,
+    });
+  }
+};
+
 const runAll = async () => {
   let charged = 0;
+  await resumeDue();
   const subs = await db.subscriptions.toArray();
   for (const sub of subs) {
     if (!sub.autoDebit) continue;
@@ -129,4 +146,6 @@ export const skipFailedRenewal = async (subscriptionId: string) =>
     });
   });
 
-export const hasFailedRenewal = (sub: Subscription) => sub.autoDebit && sub.failedRenewalDate !== undefined && sub.failedRenewalDate === sub.renewalDate;
+export const isPaused = (sub: Pick<Subscription, "pausedAt">) => sub.pausedAt !== undefined;
+
+export const hasFailedRenewal = (sub: Subscription) => !isPaused(sub) && sub.autoDebit && sub.failedRenewalDate !== undefined && sub.failedRenewalDate === sub.renewalDate;

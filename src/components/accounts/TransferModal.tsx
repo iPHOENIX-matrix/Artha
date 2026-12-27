@@ -18,6 +18,8 @@ export default function TransferModal({ onClose }: { onClose: () => void }) {
   const [amount, setAmount] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  // An error is about what was entered: clear it as soon as the input changes.
+  useEffect(() => setError(""), [from, to, amount]);
 
   const refresh = useFinanceStore((s) => s.refresh);
 

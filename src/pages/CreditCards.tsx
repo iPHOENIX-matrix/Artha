@@ -5,8 +5,10 @@ import CreditCardItem from "../components/credit/CreditCardItem";
 import AddCreditCardModal from "../components/credit/AddCreditCardModal";
 import { useFinanceStore } from "../store/useFinanceStore";
 import { getTransactions } from "../services/transactionService";
-import { calculateCreditSpendSince, startOfMonth } from "../utils/creditCalculations";
-import type { CreditCard, CreditLimitGroup } from "../db/db";
+import { calculateMonthPlanUsage, startOfMonth } from "../utils/creditCalculations";
+import type { CreditCard, CreditLimitGroup, Transaction } from "../db/db";
+import CardInfoSheet from "../components/credit/CardInfoSheet";
+import { cardCycle } from "../utils/billingCycle";
 import Sheet from "../components/ui/Sheet";
 import { AmountInput, Button, Card, EmptyState, IconButton, PageHeader, Progress, Ring, SectionTitle, Stagger } from "../components/ui/primitives";
 import { formatCompactINR, formatINR } from "../components/ui/format";
@@ -21,7 +23,9 @@ export default function CreditCards() {
   const [monthlyLimit, setMonthlyLimit] = useState(0);
   const [showLimitModal, setShowLimitModal] = useState(false);
   const [limitInput, setLimitInput] = useState("");
-  const [monthSpend, setMonthSpend] = useState(0);
+  const [planUsage, setPlanUsage] = useState({ spent: 0, repaid: 0, open: 0 });
+  const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [infoCard, setInfoCard] = useState<CreditCard | null>(null);
 
   const refreshKey = useFinanceStore((s) => s.refreshKey);
   const refresh = useFinanceStore((s) => s.refresh);
@@ -48,7 +52,8 @@ export default function CreditCards() {
         perCardUsage[card.id] = cardUsed;
         if (card.limitGroupId) usage[card.limitGroupId] = (usage[card.limitGroupId] ?? 0) + cardUsed;
       }
-      setMonthSpend(calculateCreditSpendSince(transactions, startOfMonth()));
+      setPlanUsage(calculateMonthPlanUsage(transactions, startOfMonth()));
+      setTransactions(transactions);
       setGroupUsage(usage);
       setCardUsage(perCardUsage);
     };
@@ -65,8 +70,11 @@ export default function CreditCards() {
   };
 
   const totalUsed = allCards.reduce((sum, card) => sum + (cardUsage[card.id] ?? 0), 0);
-  // The plan is a monthly budget, so compare it with what was put on cards since the 1st — not all-time dues.
-  const planUse = monthlyLimit ? (monthSpend / monthlyLimit) * 100 : 0;
+  // The plan is a monthly budget: compare it with what was put on cards since the 1st (not all-time dues).
+  // Repayments of that spending bring the ring back down; the repaid part shows as a green tail.
+  const planUse = monthlyLimit ? (planUsage.open / monthlyLimit) * 100 : 0;
+  const planRepaid = monthlyLimit ? (planUsage.repaid / monthlyLimit) * 100 : 0;
+  const overPlan = monthlyLimit > 0 && planUsage.spent > monthlyLimit;
 
   return (
     <Stagger className="space-y-5">
@@ -80,11 +88,11 @@ export default function CreditCards() {
         }
       />
 
-      <Card glow={planUse > 100 ? "rose" : "amber"} className="flex items-center gap-5">
-        <Ring value={planUse} size={84} stroke={8} tone={planUse > 100 ? "rose" : "amber"}>
+      <Card glow={overPlan ? "rose" : "amber"} className="flex items-center gap-5">
+        <Ring value={planUse} trail={planRepaid} size={84} stroke={8} tone={overPlan ? "rose" : "amber"}>
           <div className="text-center">
             <p className="num text-base font-semibold">{Math.round(planUse)}%</p>
-            <p className="text-[9px] uppercase tracking-wider text-zinc-500">used</p>
+            <p className="text-[9px] uppercase tracking-wider text-zinc-500">{planUsage.repaid > 0 ? "unpaid" : "used"}</p>
           </div>
         </Ring>
         <div className="min-w-0 flex-1">
@@ -92,7 +100,10 @@ export default function CreditCards() {
             <Target size={14} /> Monthly plan
           </p>
           <p className="num mt-1 text-2xl font-semibold tracking-tight">{monthlyLimit ? formatINR(monthlyLimit) : "Not set"}</p>
-          <p className="num mt-0.5 text-xs text-zinc-500">{formatINR(monthSpend, 0)} spent this month · {formatCompactINR(totalUsed)} due</p>
+          <p className="num mt-0.5 text-xs text-zinc-500">
+            {formatINR(planUsage.spent, 0)} spent this month
+            {planUsage.repaid > 0 && <span className="text-emerald-300/90"> · {formatINR(planUsage.repaid, 0)} repaid</span>} · {formatCompactINR(totalUsed)} due
+          </p>
         </div>
         <IconButton label={monthlyLimit ? "Edit monthly plan" : "Set monthly plan"} className="self-start" onClick={() => { setLimitInput(monthlyLimit ? String(monthlyLimit) : ""); setShowLimitModal(true); }}>
           <Pencil size={15} />
@@ -143,6 +154,8 @@ export default function CreditCards() {
               sharedLimit={pool?.totalLimit}
               sharedUsed={pool ? groupUsage[pool.id] ?? 0 : undefined}
               poolName={pool?.name}
+              cycle={cardCycle(transactions, card.id, card.statementDay, card.dueDay)}
+              onInfo={() => setInfoCard(card)}
             />
           );
         })}
@@ -164,6 +177,20 @@ export default function CreditCards() {
       {cards.length > 0 && <p className="px-1 text-center text-xs text-zinc-600">Record card spends and repayments from Home.</p>}
 
       {showModal && <AddCreditCardModal onClose={() => setShowModal(false)} />}
+      {infoCard &&
+        (() => {
+          const pool = infoCard.limitGroupId ? groups.find((group) => group.id === infoCard.limitGroupId) : undefined;
+          return (
+            <CardInfoSheet
+              key={infoCard.id}
+              card={infoCard}
+              poolName={pool?.name}
+              poolLimit={pool?.totalLimit}
+              poolUsed={pool ? groupUsage[pool.id] ?? 0 : undefined}
+              onClose={() => setInfoCard(null)}
+            />
+          );
+        })()}
 
       <Sheet
         open={showLimitModal}

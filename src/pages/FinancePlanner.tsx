@@ -148,7 +148,7 @@ export default function FinancePlanner() {
           <p className="mt-1 text-[28px] font-semibold leading-tight tracking-tight text-gradient">
             <AnimatedNumber value={totalSaved} format={fmt} />
           </p>
-          <p className="num mt-0.5 text-xs text-zinc-500">of {formatINR(totalTarget, 0)} across {openPlans.length} goals</p>
+          <p className="num mt-0.5 text-xs text-zinc-500">of {formatINR(totalTarget, 0)} across {openPlans.length} {openPlans.length === 1 ? "goal" : "goals"}</p>
         </div>
       </Card>
 

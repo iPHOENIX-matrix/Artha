@@ -2,6 +2,7 @@ import { db } from "../db/db";
 import type { BankAccount, CreditCard, CreditLimitGroup } from "../db/db";
 import { calculateBalance } from "../utils/calculations";
 import { calculateCreditUsed } from "../utils/creditCalculations";
+import { isValidCycleDay } from "../utils/billingCycle";
 
 const money = (value: number) => `₹${value.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
 const list = (names: string[]) => names.slice(0, 3).join(", ") + (names.length > 3 ? ` and ${names.length - 3} more` : "");
@@ -77,8 +78,12 @@ export const getCreditCards = async (includeClosed = false) => {
   return includeClosed ? cards : cards.filter((card) => card.status !== "CLOSED");
 };
 
-export const updateCreditCard = async (id: string, updates: Partial<Pick<CreditCard, "name" | "totalLimit" | "customLimit" | "limitGroupId">>) => {
+export const updateCreditCard = async (id: string, updates: Partial<Pick<CreditCard, "name" | "totalLimit" | "customLimit" | "limitGroupId" | "statementDay" | "dueDay">>) => {
   if (updates.name !== undefined && !updates.name.trim()) throw new Error("Give the card a name.");
+  for (const [key, label] of [["statementDay", "Statement day"], ["dueDay", "Due day"]] as const) {
+    if (key in updates && updates[key] !== undefined && !isValidCycleDay(updates[key])) throw new Error(`${label} must be a day from 1 to 31.`);
+  }
+  if (updates.statementDay !== undefined && updates.statementDay === updates.dueDay) throw new Error("The due day can't be the same as the statement day.");
   if (updates.totalLimit !== undefined && (!Number.isFinite(updates.totalLimit) || updates.totalLimit <= 0)) throw new Error("Enter a credit limit above zero.");
   if (updates.limitGroupId && !(await db.creditLimitGroups.get(updates.limitGroupId))) throw new Error("That shared pool no longer exists.");
   return db.creditCards.update(id, updates);
@@ -97,7 +102,9 @@ export const reopenCreditCard = async (id: string) => db.creditCards.update(id, 
 
 export const getCreditLimitGroups = async () => db.creditLimitGroups.toArray();
 export const createCreditLimitGroup = async (name: string, totalLimit: number) => {
-  const group: CreditLimitGroup = { id: crypto.randomUUID(), name, totalLimit };
+  if (!name.trim()) throw new Error("Give the pool a name.");
+  if (!Number.isFinite(totalLimit) || totalLimit <= 0) throw new Error("Enter a shared limit above zero.");
+  const group: CreditLimitGroup = { id: crypto.randomUUID(), name: name.trim(), totalLimit };
   await db.creditLimitGroups.add(group);
   return group;
 };

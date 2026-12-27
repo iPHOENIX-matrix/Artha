@@ -34,6 +34,8 @@ export default function FDModal({ onClose }: { onClose: () => void }) {
   const [compoundingFrequency, setCompoundingFrequency] = useState<CompoundingFrequency>("QUARTERLY");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  // An error is about what was entered: clear it as soon as the input changes.
+  useEffect(() => setError(""), [accountId, amount, maturityDate, interestRate, deductFromBank]);
 
   const refresh = useFinanceStore((s) => s.refresh);
 

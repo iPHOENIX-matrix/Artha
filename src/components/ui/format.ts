@@ -1,6 +1,9 @@
 export const formatINR = (value: number, maximumFractionDigits = 2) => {
   const safe = Number.isFinite(value) ? value : 0;
-  const text = Math.abs(safe).toLocaleString("en-IN", { maximumFractionDigits });
+  const abs = Math.abs(safe);
+  // Paise always show as two digits ("₹80,998.50", not "₹80,998.5"); whole rupees show none.
+  const hasPaise = maximumFractionDigits >= 2 && Math.round(abs * 100) % 100 !== 0;
+  const text = abs.toLocaleString("en-IN", { minimumFractionDigits: hasPaise ? 2 : 0, maximumFractionDigits });
   // "−₹1,200", never "₹-1,200"; and no "−₹0" for tiny rounding leftovers.
   return safe < 0 && text !== "0" ? `−₹${text}` : `₹${text}`;
 };

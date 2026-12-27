@@ -101,3 +101,33 @@ export const startOfMonth = (now = new Date()) => new Date(now.getFullYear(), no
 /** Card spending (not repayments) since a point in time — used for the monthly spend plan. */
 export const calculateCreditSpendSince = (transactions: Transaction[], since: number) =>
   transactions.reduce((sum, t) => (t.type === "CREDIT_SPEND" && t.createdAt >= since ? sum + t.amount : sum), 0);
+
+/**
+ * This month's card spending against the monthly plan, with repayments taken into account.
+ * Repayments clear the oldest dues first: dues carried in from before the month are paid off before
+ * anything counts against this month's spending. Worked out per card so one card's repayment never
+ * offsets another card's spend.
+ *  - spent:  put on cards since `since`
+ *  - repaid: the part of that spending already paid back
+ *  - open:   spent − repaid, what is still unpaid from this month
+ */
+export const calculateMonthPlanUsage = (transactions: Transaction[], since: number) => {
+  const perCard = new Map<string, { before: number; spent: number; repaid: number }>();
+  for (const t of transactions) {
+    if (!t.creditCardId || (t.type !== "CREDIT_SPEND" && t.type !== "CREDIT_REPAY")) continue;
+    const row = perCard.get(t.creditCardId) ?? { before: 0, spent: 0, repaid: 0 };
+    const sign = t.type === "CREDIT_SPEND" ? 1 : -1;
+    if (t.createdAt < since) row.before += sign * t.amount;
+    else if (sign > 0) row.spent += t.amount;
+    else row.repaid += t.amount;
+    perCard.set(t.creditCardId, row);
+  }
+  let spent = 0;
+  let repaid = 0;
+  for (const row of perCard.values()) {
+    const carriedIn = Math.max(0, row.before);
+    spent += row.spent;
+    repaid += Math.min(row.spent, Math.max(0, row.repaid - carriedIn));
+  }
+  return { spent, repaid, open: Math.max(0, spent - repaid) };
+};

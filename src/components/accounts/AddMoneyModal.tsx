@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import { ArrowDownLeft } from "lucide-react";
 import { addTransaction } from "../../services/transactionService";
@@ -23,6 +23,8 @@ export default function AddMoneyModal({
   const [source, setSource] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  // An error is about what was entered: clear it as soon as the input changes.
+  useEffect(() => setError(""), [amount]);
   const refresh = useFinanceStore((s) => s.refresh);
 
   const handleSubmit = async () => {

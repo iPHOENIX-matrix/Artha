@@ -19,7 +19,7 @@ export const faceFor = (seed: string) => {
 };
 
 /** A realistic-looking credit card front. */
-export default function CardFace({ name, seed, footer, closed = false }: { name: string; seed?: string; footer?: ReactNode; closed?: boolean }) {
+export default function CardFace({ name, seed, footer, closed = false, action }: { name: string; seed?: string; footer?: ReactNode; closed?: boolean; action?: ReactNode }) {
   return (
     <div className={`relative aspect-[1.586] min-h-[11.5rem] w-full overflow-hidden rounded-[1.4rem] text-white shadow-[0_30px_60px_-25px_rgba(0,0,0,0.9)] ${faceFor(seed ?? name)} ${closed ? "grayscale" : ""}`}>
       <div className="absolute -right-10 -top-16 h-48 w-48 rounded-full bg-white/10 blur-2xl" />
@@ -32,7 +32,7 @@ export default function CardFace({ name, seed, footer, closed = false }: { name:
       <div className="absolute inset-0 flex flex-col justify-between p-5">
         <div className="flex items-start justify-between">
           <p className="max-w-[75%] truncate text-[15px] font-semibold tracking-tight drop-shadow">{name || "Card name"}</p>
-          <Nfc size={20} className="rotate-90 opacity-70" />
+          {action ?? <Nfc size={20} className="rotate-90 opacity-70" />}
         </div>
         <div className="h-8 w-11 rounded-md bg-gradient-to-br from-amber-200 via-yellow-400 to-amber-600 p-[3px] shadow-inner">
           <div className="grid h-full w-full grid-cols-3 gap-[2px] rounded-[3px] opacity-50">

@@ -222,7 +222,7 @@ export const Input = forwardRef<HTMLInputElement, ComponentProps<"input"> & { pr
   if (prefix) {
     return (
       <div className="relative">
-        <span className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-[15px] text-zinc-500">{prefix}</span>
+        <span className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-base text-zinc-500">{prefix}</span>
         <input ref={ref} autoFocus={focusOnOpen} className={`field pl-9 ${className}`} {...rest} />
       </div>
     );
@@ -402,18 +402,22 @@ export function Ring({
   size = 72,
   stroke = 7,
   tone = "violet",
+  trail = 0,
   children,
 }: {
   value: number;
   size?: number;
   stroke?: number;
   tone?: "violet" | "emerald" | "rose" | "amber" | "sky";
+  /** Extra percent drawn in green right after `value`, e.g. the part already paid back. */
+  trail?: number;
   children?: ReactNode;
 }) {
   const id = useId();
   const radius = (size - stroke) / 2;
   const circumference = 2 * Math.PI * radius;
   const clamped = Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0));
+  const trailEnd = Math.max(clamped, Math.min(100, clamped + (Number.isFinite(trail) ? Math.max(0, trail) : 0)));
   const stops = {
     violet: ["#a78bfa", "#38bdf8"],
     emerald: ["#34d399", "#5eead4"],
@@ -431,6 +435,22 @@ export function Ring({
           </linearGradient>
         </defs>
         <circle cx={size / 2} cy={size / 2} r={radius} stroke="rgba(255,255,255,0.08)" strokeWidth={stroke} fill="none" />
+        {trailEnd > clamped && (
+          <motion.circle
+            cx={size / 2}
+            cy={size / 2}
+            r={radius}
+            stroke="#34d399"
+            strokeOpacity={0.55}
+            strokeWidth={stroke}
+            strokeLinecap="round"
+            fill="none"
+            strokeDasharray={circumference}
+            initial={{ strokeDashoffset: circumference }}
+            animate={{ strokeDashoffset: circumference * (1 - trailEnd / 100) }}
+            transition={{ duration: 1.4, ease, delay: 0.2 }}
+          />
+        )}
         <motion.circle
           cx={size / 2}
           cy={size / 2}

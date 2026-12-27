@@ -90,8 +90,9 @@
     font-feature-settings: "tnum", "cv11";
   }
 
+  /* 16px text: iPhone Safari zooms into any field smaller than that when you tap it, and stays zoomed. */
   .field {
-    @apply w-full rounded-2xl border border-white/[0.07] bg-white/[0.04] px-4 py-3.5 text-[15px] text-white outline-none transition duration-200 placeholder:text-zinc-500 hover:border-white/[0.12] focus:border-violet-400/60 focus:bg-white/[0.06] focus:ring-4 focus:ring-violet-500/15 read-only:text-violet-200;
+    @apply w-full rounded-2xl border border-white/[0.07] bg-white/[0.04] px-4 py-3.5 text-base text-white outline-none transition duration-200 placeholder:text-zinc-500 hover:border-white/[0.12] focus:border-violet-400/60 focus:bg-white/[0.06] focus:ring-4 focus:ring-violet-500/15 read-only:text-violet-200;
   }
 
   .noise {

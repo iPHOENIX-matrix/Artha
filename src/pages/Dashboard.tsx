@@ -7,12 +7,12 @@ import { getFDs } from "../services/fdService";
 import { getSubscriptions } from "../services/subscriptionService";
 import { getLoans } from "../services/loanService";
 import { calculateBalance, calculateTotalBalance } from "../utils/calculations";
-import { calculateCardDues, calculateCreditSpendSince, calculateTotalCreditLimit, calculateCreditUtilization, startOfMonth } from "../utils/creditCalculations";
+import { calculateCardDues, calculateMonthPlanUsage, calculateTotalCreditLimit, calculateCreditUtilization, startOfMonth } from "../utils/creditCalculations";
 import { useFinanceStore } from "../store/useFinanceStore";
 import TransferModal from "../components/accounts/TransferModal";
 import SpendModal from "../components/dashboard/SpendModal";
 import TransactionItem from "../components/transactions/TransactionItem";
-import { hasFailedRenewal } from "../utils/subscriptionEngine";
+import { hasFailedRenewal, isPaused } from "../utils/subscriptionEngine";
 import { useLockStore } from "../security/useLockStore";
 import type { BankAccount, CreditCard, Transaction } from "../db/db";
 import AnimatedNumber from "../components/ui/AnimatedNumber";
@@ -25,7 +25,7 @@ export default function Dashboard() {
   const [bankTotal, setBankTotal] = useState(0);
   const [creditUsed, setCreditUsed] = useState(0);
   const [activeCreditUsed, setActiveCreditUsed] = useState(0);
-  const [monthSpend, setMonthSpend] = useState(0);
+  const [planUsage, setPlanUsage] = useState({ spent: 0, repaid: 0, open: 0 });
   const [failedSubs, setFailedSubs] = useState<string[]>([]);
   const [creditLimit, setCreditLimit] = useState(0);
   const [plannedLimit, setPlannedLimit] = useState(0);
@@ -61,13 +61,13 @@ export default function Dashboard() {
       // You still owe dues on a closed card, but utilization only compares active cards with active limits.
       setCreditUsed(dues.total);
       setActiveCreditUsed(dues.active);
-      setMonthSpend(calculateCreditSpendSince(allTransactions, startOfMonth()));
+      setPlanUsage(calculateMonthPlanUsage(allTransactions, startOfMonth()));
       setFailedSubs(subs.filter(hasFailedRenewal).map((sub) => sub.name));
       setCreditLimit(calculateTotalCreditLimit(allCards.filter((card) => card.status !== "CLOSED"), limitGroups));
       setPlannedLimit(monthlyLimit);
       setCounts({
         fds: fds.filter((fd) => fd.status === "ACTIVE").length,
-        subs: subs.length,
+        subs: subs.filter((sub) => !isPaused(sub)).length,
         loans: loans.filter((loan) => loan.status === "ACTIVE").length,
       });
       setTransactions(allTransactions);
@@ -78,7 +78,10 @@ export default function Dashboard() {
   }, [refreshKey]);
 
   const totalUtilization = calculateCreditUtilization(activeCreditUsed, creditLimit);
-  const plannedUtilization = calculateCreditUtilization(monthSpend, plannedLimit);
+  // What is still unpaid from this month's card spending; repaid spending shows as a green tail.
+  const plannedUtilization = calculateCreditUtilization(planUsage.open, plannedLimit);
+  const plannedRepaid = calculateCreditUtilization(planUsage.repaid, plannedLimit);
+  const overPlan = plannedLimit > 0 && planUsage.spent > plannedLimit;
   const fdValue = assets - bankTotal;
   // Net worth = total bank balance + FD value. Dues are shown alongside, not subtracted.
   const netWorth = assets;
@@ -95,7 +98,7 @@ export default function Dashboard() {
 
   const explore = [
     { label: "Fixed deposits", sub: counts.fds ? `${counts.fds} active` : "Grow savings", icon: Landmark, page: "fds" as const, tint: "from-violet-500/30 to-indigo-500/5 text-violet-200" },
-    { label: "Subscriptions", sub: counts.subs ? `${counts.subs} tracked` : "Track renewals", icon: Bell, page: "subs" as const, tint: "from-pink-500/30 to-fuchsia-500/5 text-pink-200" },
+    { label: "Subscriptions", sub: counts.subs ? `${counts.subs} active` : "Track renewals", icon: Bell, page: "subs" as const, tint: "from-pink-500/30 to-fuchsia-500/5 text-pink-200" },
     { label: "Loans", sub: counts.loans ? `${counts.loans} active` : "Track EMIs", icon: HandCoins, page: "loans" as const, tint: "from-emerald-500/30 to-teal-500/5 text-emerald-200" },
   ];
 
@@ -200,16 +203,24 @@ export default function Dashboard() {
         </div>
         <div className="mt-5 grid grid-cols-2 gap-3">
           {[
-            { label: "of plan this month", sub: plannedLimit ? `${formatCompactINR(monthSpend)} / ${formatCompactINR(plannedLimit)}` : "No plan set", value: plannedUtilization, tone: plannedUtilization > 100 ? ("rose" as const) : ("amber" as const) },
-            { label: "of total limit", sub: formatCompactINR(creditLimit), value: totalUtilization, tone: totalUtilization > 30 ? ("rose" as const) : ("emerald" as const) },
+            {
+              label: "of plan this month",
+              sub: !plannedLimit ? "No plan set" : planUsage.repaid > 0 ? `${formatCompactINR(planUsage.open)} unpaid / ${formatCompactINR(plannedLimit)}` : `${formatCompactINR(planUsage.spent)} / ${formatCompactINR(plannedLimit)}`,
+              note: plannedLimit && planUsage.repaid > 0 ? `${formatCompactINR(planUsage.repaid)} repaid` : "",
+              value: plannedUtilization,
+              trail: plannedRepaid,
+              tone: overPlan ? ("rose" as const) : ("amber" as const),
+            },
+            { label: "of total limit", sub: formatCompactINR(creditLimit), note: "", value: totalUtilization, trail: 0, tone: totalUtilization > 30 ? ("rose" as const) : ("emerald" as const) },
           ].map((ring) => (
             <div key={ring.label} className="flex flex-col items-center gap-2 rounded-2xl border border-white/[0.06] bg-black/20 px-2 py-4">
-              <Ring value={ring.value} size={76} stroke={7} tone={ring.tone}>
+              <Ring value={ring.value} trail={ring.trail} size={76} stroke={7} tone={ring.tone}>
                 <span className="num text-[15px] font-semibold">{Math.round(ring.value)}%</span>
               </Ring>
               <div className="text-center">
                 <p className="text-xs text-zinc-400">{ring.label}</p>
                 <p className="num mt-0.5 text-xs font-medium text-zinc-500">{ring.sub}</p>
+                {ring.note && <p className="num mt-0.5 text-[11px] font-medium text-emerald-300/90">{ring.note}</p>}
               </div>
             </div>
           ))}

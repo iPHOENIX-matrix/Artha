@@ -173,7 +173,7 @@ export default function Loans() {
             <div>
               <p className="text-xs text-zinc-500">Principal left</p>
               <p className="num mt-0.5 text-[28px] font-semibold tracking-tight">{money(principal)}</p>
-              <p className="num text-xs text-zinc-500">of {money(openingPrincipal)} · {remainingEmis} EMIs to go</p>
+              <p className="num text-xs text-zinc-500">of {money(openingPrincipal)} · {remainingEmis} {remainingEmis === 1 ? "EMI" : "EMIs"} to go</p>
             </div>
 
             <div className="grid grid-cols-3 gap-3 rounded-2xl border border-white/[0.06] bg-black/20 p-3.5">
