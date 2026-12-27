@@ -27,6 +27,7 @@ import Monogram from "../components/ui/Monogram";
 import { Button, Card, DeleteButton, EditButton, Field, Input, Notice, PageHeader, Segmented, Select, Stagger, rise } from "../components/ui/primitives";
 import { confirmIdentity, diffChanges } from "../security/confirmIdentity";
 import { formatINR } from "../components/ui/format";
+import { dueDateFor, nextStatementDate, ordinal } from "../utils/billingCycle";
 
 type Tab = "ACTIVE" | "CLOSED";
 type Confirm = { title: string; body: string; confirmLabel: string; tone: "rose" | "amber"; secure?: boolean; run: () => Promise<void> };
@@ -49,17 +50,28 @@ function Section({ icon, title, description, children, action }: { icon: ReactNo
 }
 
 
+const DAYS = Array.from({ length: 31 }, (_, index) => index + 1);
+
 /** Edit an account, card or shared pool. Nothing is saved until the owner confirms with PIN or biometrics. */
 function EditSheet({ editing, groups, onClose, onSaved }: { editing: Editing; groups: CreditLimitGroup[]; onClose: () => void; onSaved: () => Promise<void> }) {
   const initial =
     editing.kind === "account"
-      ? { name: editing.account.name, limit: "", pool: "" }
+      ? { name: editing.account.name, limit: "", pool: "", statementDay: "", dueDay: "" }
       : editing.kind === "card"
-        ? { name: editing.card.name, limit: String(editing.card.totalLimit), pool: editing.card.limitGroupId ?? "" }
-        : { name: editing.group.name, limit: String(editing.group.totalLimit), pool: "" };
+        ? { name: editing.card.name, limit: String(editing.card.totalLimit), pool: editing.card.limitGroupId ?? "", statementDay: String(editing.card.statementDay ?? ""), dueDay: String(editing.card.dueDay ?? "") }
+        : { name: editing.group.name, limit: String(editing.group.totalLimit), pool: "", statementDay: "", dueDay: "" };
   const [name, setName] = useState(initial.name);
   const [limit, setLimit] = useState(initial.limit);
   const [pool, setPool] = useState(initial.pool);
+  const [statementDay, setStatementDay] = useState(initial.statementDay);
+  const [dueDay, setDueDay] = useState(initial.dueDay);
+  const dayLabel = (value: string) => (value ? `${ordinal(Number(value))} of the month` : "Not set");
+  // Days between the bill being generated and the payment deadline (the due day is in the next month when it's earlier).
+  const gracePeriod = (() => {
+    if (!statementDay || !dueDay) return 0;
+    const statement = nextStatementDate(Number(statementDay));
+    return Math.round((dueDateFor(statement, Number(statementDay), Number(dueDay)).getTime() - statement.getTime()) / 86_400_000);
+  })();
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
 
@@ -68,7 +80,13 @@ function EditSheet({ editing, groups, onClose, onSaved }: { editing: Editing; gr
   const changes = diffChanges([
     { label: "Name", from: initial.name, to: name.trim() },
     ...(editing.kind !== "account" ? [{ label: editing.kind === "pool" ? "Shared limit" : "Card limit", from: money(initial.limit), to: money(limit) }] : []),
-    ...(editing.kind === "card" ? [{ label: "Limit type", from: poolName(initial.pool), to: poolName(pool) }] : []),
+    ...(editing.kind === "card"
+      ? [
+          { label: "Limit type", from: poolName(initial.pool), to: poolName(pool) },
+          { label: "Statement day", from: dayLabel(initial.statementDay), to: dayLabel(statementDay) },
+          { label: "Due day", from: dayLabel(initial.dueDay), to: dayLabel(dueDay) },
+        ]
+      : []),
   ]);
   const what = editing.kind === "account" ? "account" : editing.kind === "card" ? "card" : "shared pool";
 
@@ -76,12 +94,19 @@ function EditSheet({ editing, groups, onClose, onSaved }: { editing: Editing; gr
     setError("");
     if (!name.trim()) return setError(`Give the ${what} a name.`);
     if (editing.kind !== "account" && !(Number(limit) > 0)) return setError("Enter a limit above zero.");
+    if (editing.kind === "card" && statementDay && statementDay === dueDay) return setError("The due day can't be the same as the statement day.");
     if (!changes.length) return onClose();
     if (!(await confirmIdentity({ title: `Save changes to ${initial.name}`, changes }))) return;
     setSaving(true);
     try {
       if (editing.kind === "account") await updateAccount(editing.account.id, { name: name.trim() });
-      else if (editing.kind === "card") await updateCreditCard(editing.card.id, { name: name.trim(), totalLimit: Number(limit), limitGroupId: pool || undefined });
+      else if (editing.kind === "card") await updateCreditCard(editing.card.id, {
+          name: name.trim(),
+          totalLimit: Number(limit),
+          limitGroupId: pool || undefined,
+          statementDay: statementDay ? Number(statementDay) : undefined,
+          dueDay: dueDay ? Number(dueDay) : undefined,
+        });
       else await updateCreditLimitGroup(editing.group.id, { name: name.trim(), totalLimit: Number(limit) });
       await onSaved();
     } catch (saveError) {
@@ -124,6 +149,37 @@ function EditSheet({ editing, groups, onClose, onSaved }: { editing: Editing; gr
           </Select>
         </Field>
       )}
+      {editing.kind === "card" && (
+        <>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Statement day">
+              <Select value={statementDay} onChange={(event) => setStatementDay(event.target.value)}>
+                <option value="">Not set</option>
+                {DAYS.map((day) => (
+                  <option key={day} value={String(day)}>
+                    {ordinal(day)}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            <Field label="Last day to pay">
+              <Select value={dueDay} onChange={(event) => setDueDay(event.target.value)}>
+                <option value="">Not set</option>
+                {DAYS.map((day) => (
+                  <option key={day} value={String(day)}>
+                    {ordinal(day)}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          </div>
+          <p className="-mt-1 px-1 text-xs text-zinc-500">
+            {statementDay && dueDay && statementDay !== dueDay
+              ? `Bill on the ${ordinal(Number(statementDay))}, pay by the ${ordinal(Number(dueDay))}${Number(dueDay) > Number(statementDay) ? "" : " of the next month"} · ${gracePeriod} days to pay.`
+              : "Find both dates on your card statement. Days past a month's end use its last day."}
+          </p>
+        </>
+      )}
       {error && <Notice>{error}</Notice>}
       <p className="flex items-center gap-1.5 px-1 text-xs text-zinc-500">
         <Lock size={12} /> You'll confirm with your PIN or biometrics before anything is saved.
@@ -147,6 +203,18 @@ export default function Settings() {
   const [confirmError, setConfirmError] = useState("");
   const [editing, setEditing] = useState<Editing | null>(null);
   const refreshKey = useFinanceStore((s) => s.refreshKey);
+  const editCardId = useFinanceStore((s) => s.editCardId);
+  const clearCardEditor = useFinanceStore((s) => s.clearCardEditor);
+
+  // Arrived from a card's info sheet: open that card's editor once cards have loaded.
+  useEffect(() => {
+    if (!editCardId) return;
+    const card = cards.find((c) => c.id === editCardId);
+    if (!card) return;
+    setTab(card.status === "CLOSED" ? "CLOSED" : "ACTIVE");
+    setEditing({ kind: "card", card });
+    clearCardEditor();
+  }, [editCardId, cards, clearCardEditor]);
 
   const load = async () => {
     const [allAccounts, allCards, allGroups, allTransactions] = await Promise.all([getAccounts(true), getCreditCards(true), getCreditLimitGroups(), getTransactions()]);
@@ -343,7 +411,7 @@ export default function Settings() {
         </div>
       </Section>
 
-      <Section icon={<CardIcon size={18} />} title="Credit cards" description="Rename, change limits, or put a card into a shared pool. Changes need your PIN or biometrics.">
+      <Section icon={<CardIcon size={18} />} title="Credit cards" description="Rename, change limits, set billing dates, or put a card into a shared pool. Changes need your PIN or biometrics.">
         <div className="space-y-3">
           {visibleCards.map((card) => {
             const used = calculateCreditUsed(transactions, card.id);
@@ -368,6 +436,14 @@ export default function Settings() {
                   <div className="rounded-xl border border-white/[0.05] bg-black/20 px-3 py-2">
                     <p className="text-[11px] text-zinc-500">Limit type</p>
                     <p className="truncate text-sm font-medium">{groups.find((g) => g.id === card.limitGroupId)?.name ?? "Individual"}</p>
+                  </div>
+                  <div className="rounded-xl border border-white/[0.05] bg-black/20 px-3 py-2">
+                    <p className="text-[11px] text-zinc-500">Statement day</p>
+                    <p className={`text-sm font-medium ${card.statementDay ? "" : "text-zinc-500"}`}>{card.statementDay ? ordinal(card.statementDay) : "Not set"}</p>
+                  </div>
+                  <div className="rounded-xl border border-white/[0.05] bg-black/20 px-3 py-2">
+                    <p className="text-[11px] text-zinc-500">Last day to pay</p>
+                    <p className={`text-sm font-medium ${card.dueDay ? "" : "text-zinc-500"}`}>{card.dueDay ? ordinal(card.dueDay) : "Not set"}</p>
                   </div>
                 </div>
               </div>

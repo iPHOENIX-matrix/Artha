@@ -5,6 +5,8 @@ import { calculateFDMaturityValue } from "../utils/fdCalculations";
 import { calculateBalance } from "../utils/calculations";
 import type { CompoundingFrequency } from "../utils/fdCalculations";
 
+const round2 = (value: number) => Math.round(value * 100) / 100;
+
 export const createFD = async (data: {
   bankAccountId: string;
   amount: number;
@@ -18,7 +20,7 @@ export const createFD = async (data: {
   if (!Number.isFinite(data.annualInterestRate) || data.annualInterestRate < 0 || data.annualInterestRate > 100) throw new Error("Enter a valid interest rate.");
   if (!Number.isFinite(data.maturityDate) || data.maturityDate <= time) throw new Error("Choose a maturity date in the future.");
   const fdId = crypto.randomUUID();
-  const maturityAmount = calculateFDMaturityValue(data.amount, data.annualInterestRate, time, data.maturityDate, data.compoundingFrequency);
+  const maturityAmount = round2(calculateFDMaturityValue(data.amount, data.annualInterestRate, time, data.maturityDate, data.compoundingFrequency));
   await db.transaction("rw", db.fds, db.transactions, db.accounts, async () => {
     const account = await db.accounts.get(data.bankAccountId);
     if (!account || account.status === "CLOSED") throw new Error("Choose an open bank account.");
@@ -67,11 +69,12 @@ export const withdrawFD = async (id: string, closurePenalty = 0) => {
     const fd = await db.fds.get(id);
     if (!fd || fd.status !== "ACTIVE") return;
     const now = Date.now();
-    const grossValue = now >= fd.maturityDate
+    // Money is stored to the paisa: unrounded interest leaves fractions like ₹0.0000004 that block closing the account.
+    const grossValue = round2(now >= fd.maturityDate
       ? fd.maturityAmount ?? fd.amount
-      : calculateFDMaturityValue(fd.amount, fd.annualInterestRate ?? 0, fd.createdAt, now, fd.compoundingFrequency ?? "QUARTERLY");
-    const appliedPenalty = Math.min(grossValue, Math.max(0, closurePenalty));
-    const netValue = grossValue - appliedPenalty;
+      : calculateFDMaturityValue(fd.amount, fd.annualInterestRate ?? 0, fd.createdAt, now, fd.compoundingFrequency ?? "QUARTERLY"));
+    const appliedPenalty = round2(Math.min(grossValue, Math.max(0, closurePenalty)));
+    const netValue = round2(grossValue - appliedPenalty);
     await db.fds.update(id, { status: "WITHDRAWN", withdrawnAt: now, closurePenalty: appliedPenalty, closedValue: netValue });
     await db.transactions.add({
       id: crypto.randomUUID(),

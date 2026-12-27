@@ -45,6 +45,8 @@ export default function SpendModal({
   const [category, setCategory] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  // An error is about what was entered: clear it as soon as the input changes.
+  useEffect(() => setError(""), [mode, selectedId, repaymentAccountId, amount]);
 
   const refresh = useFinanceStore((s) => s.refresh);
 

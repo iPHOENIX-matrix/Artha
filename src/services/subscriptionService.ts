@@ -39,6 +39,46 @@ export const editSubscription = async (id: string, data: Pick<Subscription, "nam
   });
 };
 
+const startOfDay = (timestamp: number) => {
+  const date = new Date(timestamp);
+  date.setHours(0, 0, 0, 0);
+  return date.getTime();
+};
+
+/** Pause a subscription: nothing is charged until it is resumed, by hand or on `resumeOn`. */
+export const pauseSubscription = async (id: string, resumeOn?: number) => {
+  const sub = await db.subscriptions.get(id);
+  if (!sub) throw new Error("This subscription no longer exists.");
+  if (sub.pausedAt !== undefined) throw new Error(`${sub.name} is already paused.`);
+  if (resumeOn !== undefined && (!Number.isFinite(resumeOn) || startOfDay(resumeOn) <= startOfDay(Date.now()))) {
+    throw new Error("Choose a resume date after today.");
+  }
+  await db.subscriptions.update(id, { pausedAt: Date.now(), resumeOn, failedRenewalDate: undefined, failureReason: undefined });
+};
+
+/**
+ * Resume a paused subscription. Billing restarts on `renewalDate` (today or later), optionally at a new price.
+ * If that is today and it auto-debits, the next engine run charges it.
+ */
+export const resumeSubscription = async (id: string, data: { renewalDate: number; amount: number }) => {
+  const sub = await db.subscriptions.get(id);
+  if (!sub) throw new Error("This subscription no longer exists.");
+  if (sub.pausedAt === undefined) throw new Error(`${sub.name} isn't paused.`);
+  if (!Number.isFinite(data.amount) || data.amount <= 0) throw new Error("Enter an amount greater than zero.");
+  if (!Number.isFinite(data.renewalDate) || startOfDay(data.renewalDate) < startOfDay(Date.now())) {
+    throw new Error("Choose today or a later date for the next renewal.");
+  }
+  await db.subscriptions.update(id, {
+    pausedAt: undefined,
+    resumeOn: undefined,
+    amount: data.amount,
+    renewalDate: data.renewalDate,
+    renewalDay: new Date(data.renewalDate).getDate(),
+    failedRenewalDate: undefined,
+    failureReason: undefined,
+  });
+};
+
 export const updateSubscription = async (id: string, updates: Partial<Subscription>) => {
   await db.subscriptions.update(id, updates);
 };

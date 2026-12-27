@@ -15,6 +15,10 @@ export interface CreditCard {
   status?: "ACTIVE" | "CLOSED";
   closedAt?: number;
   limitGroupId?: string;
+  /** Day of the month (1–31) the bill is generated; short months use their last day. */
+  statementDay?: number;
+  /** Day of the month (1–31) the bill must be paid by. */
+  dueDay?: number;
 }
 
 export interface CreditLimitGroup {
@@ -165,6 +169,10 @@ export interface Subscription {
   /** Renewal date whose auto-debit last failed; it is retried on the next app open. */
   failedRenewalDate?: number;
   failureReason?: string;
+  /** Set while the subscription is paused: nothing is charged until it is resumed. */
+  pausedAt?: number;
+  /** Optional day a paused subscription resumes by itself; billing restarts on that day. */
+  resumeOn?: number;
 }
 
 class ArthaDB extends Dexie {

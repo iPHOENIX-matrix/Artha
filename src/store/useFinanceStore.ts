@@ -26,6 +26,10 @@ interface FinanceState {
   setPage: (page: Page) => void;
   goBack: (fallback?: Page) => void;
   setSelectedPlan: (id: string) => void;
+  /** Card whose edit sheet Settings should open on arrival (from the card info sheet). */
+  editCardId?: string;
+  openCardEditor: (id: string) => void;
+  clearCardEditor: () => void;
 
   /** Number of open sheets/modals; the bottom nav hides while any are open. */
   modalCount: number;
@@ -51,6 +55,8 @@ export const useFinanceStore = create<FinanceState>((set) => ({
       return { page: target, previousPage: s.page };
     }),
   setSelectedPlan: (id) => set({ selectedPlanId: id }),
+  openCardEditor: (id) => set((s) => ({ editCardId: id, page: "settings", previousPage: s.page })),
+  clearCardEditor: () => set({ editCardId: undefined }),
 
   modalCount: 0,
   isModalOpen: false,

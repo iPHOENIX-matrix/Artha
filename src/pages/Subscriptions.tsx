@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
-import { Bell, Plus, Trash2, CreditCard as CardIcon, Landmark, Wallet, RefreshCw, AlertTriangle, RotateCw, SkipForward } from "lucide-react";
-import { hasFailedRenewal, runSubscriptionEngine, skipFailedRenewal } from "../utils/subscriptionEngine";
+import { motion } from "framer-motion";
+import { Bell, Plus, Trash2, CreditCard as CardIcon, Landmark, Wallet, RefreshCw, AlertTriangle, RotateCw, SkipForward, Pause, Play } from "lucide-react";
+import { hasFailedRenewal, isPaused, runSubscriptionEngine, skipFailedRenewal } from "../utils/subscriptionEngine";
 import { getSubscriptions, deleteSubscription } from "../services/subscriptionService";
 import { useFinanceStore } from "../store/useFinanceStore";
 import AddSubscriptionModal from "../components/subscriptions/AddSubscriptionModal";
+import { PauseSheet, ResumeSheet } from "../components/subscriptions/PauseResumeSheets";
 import { getAccounts, getCreditCards } from "../services/accountService";
 import type { BankAccount, CreditCard, Subscription } from "../db/db";
 import Sheet from "../components/ui/Sheet";
@@ -34,6 +36,8 @@ export default function Subscriptions() {
   const [showModal, setShowModal] = useState(false);
   const [selectedSub, setSelectedSub] = useState<Subscription | null>(null);
   const [editingSub, setEditingSub] = useState<Subscription | null>(null);
+  const [pausingSub, setPausingSub] = useState<Subscription | null>(null);
+  const [resumingSub, setResumingSub] = useState<Subscription | null>(null);
 
   const refreshKey = useFinanceStore((s) => s.refreshKey);
   const refresh = useFinanceStore((s) => s.refresh);
@@ -70,8 +74,11 @@ export default function Subscriptions() {
     refresh();
   };
 
-  const monthly = subs.reduce((sum, sub) => sum + perMonth(sub), 0);
-  const nextUp = subs[0];
+  // Paused subscriptions cost nothing and renew never, so they're left out of the totals.
+  const active = subs.filter((sub) => !isPaused(sub));
+  const paused = subs.filter(isPaused);
+  const monthly = active.reduce((sum, sub) => sum + perMonth(sub), 0);
+  const nextUp = active[0];
 
   return (
     <Stagger className="space-y-5">
@@ -97,7 +104,7 @@ export default function Subscriptions() {
               <Stat label="Yearly" value={formatCompactINR(monthly * 12)} />
             </div>
             <div className="rounded-2xl border border-white/[0.06] bg-black/20 p-3">
-              <Stat label="Tracked" value={subs.length} />
+              <Stat label="Active" value={active.length} sub={paused.length ? `${paused.length} paused` : undefined} />
             </div>
             <div className="rounded-2xl border border-white/[0.06] bg-black/20 p-3">
               <Stat label="Next" value={nextUp ? relativeDays(nextUp.renewalDate) : "—"} tone="amber" />
@@ -106,8 +113,9 @@ export default function Subscriptions() {
         </Card>
       )}
 
-      {subs.length > 0 && <SectionTitle>Upcoming renewals</SectionTitle>}
-      {subs.map((s) => {
+      {active.length > 0 && <SectionTitle>Upcoming renewals</SectionTitle>}
+      {[...active, ...paused].map((s, index) => {
+        const isOnHold = isPaused(s);
         const paymentAccount = accounts.find((account) => account.id === s.bankAccountId);
         const paymentCard = cards.find((card) => card.id === s.creditCardId);
         const SourceIcon = !s.autoDebit ? Wallet : s.paymentSource === "CREDIT" ? CardIcon : Landmark;
@@ -122,12 +130,14 @@ export default function Subscriptions() {
         const soon = s.renewalDate - Date.now() < 3 * 864e5;
 
         return (
-          <Card key={s.id} className="!p-4">
-            <div className="flex items-start gap-3.5">
+          <div key={s.id} className="space-y-3">
+          {isOnHold && index === active.length && <SectionTitle>Paused</SectionTitle>}
+          <Card className={`!p-4 ${isOnHold ? "border-dashed !bg-white/[0.02]" : ""}`}>
+            <div className={`flex items-start gap-3.5 ${isOnHold ? "opacity-60 grayscale-[60%]" : ""}`}>
               {/* Autopay lives on the logo as a corner seal, so the name gets the whole row. */}
               <div className="relative shrink-0">
                 <Monogram name={s.name} size="lg" />
-                {s.autoDebit && (
+                {s.autoDebit && !isOnHold && (
                   <span
                     title="Autopay on"
                     className="absolute -bottom-1 -right-1 grid h-[22px] w-[22px] place-items-center rounded-full bg-gradient-to-br from-emerald-300 to-teal-500 text-ink-950 shadow-[0_0_14px_-2px_rgba(52,211,153,0.8)] ring-[3px] ring-[#121218]"
@@ -177,19 +187,50 @@ export default function Subscriptions() {
                 </div>
               </div>
             )}
-            <div className="mt-4 flex items-center justify-between border-t border-white/[0.06] pt-3">
-              <div className="flex items-center gap-2">
-                <Badge tone={hasFailedRenewal(s) ? "rose" : soon ? "amber" : "violet"} pulse={soon}>
-                  {relativeDays(s.renewalDate)}
-                </Badge>
-                <span className="text-xs text-zinc-500">{formatDate(s.renewalDate)}</span>
-              </div>
-              <div className="flex items-center gap-2">
+            <div className="mt-4 flex items-center justify-between gap-2 border-t border-white/[0.06] pt-3">
+              {isOnHold ? (
+                <div className="flex min-w-0 items-center gap-2">
+                  <Badge tone="zinc">
+                    <Pause size={10} strokeWidth={3} /> {s.resumeOn ? `Paused till ${formatDate(s.resumeOn, { day: "numeric", month: "short" })}` : "Paused"}
+                  </Badge>
+                </div>
+              ) : (
+                <div className="flex min-w-0 items-center gap-2">
+                  <Badge tone={hasFailedRenewal(s) ? "rose" : soon ? "amber" : "violet"} pulse={soon}>
+                    {relativeDays(s.renewalDate)}
+                  </Badge>
+                  <span className="truncate text-xs text-zinc-500">{formatDate(s.renewalDate)}</span>
+                </div>
+              )}
+              <div className="flex shrink-0 items-center gap-2">
+                {isOnHold ? (
+                  <motion.button
+                    type="button"
+                    whileTap={{ scale: 0.92 }}
+                    onClick={() => setResumingSub(s)}
+                    className="flex h-9 items-center gap-1.5 rounded-xl border border-emerald-400/30 bg-gradient-to-b from-emerald-400/20 to-emerald-500/10 px-3 text-xs font-semibold text-emerald-200 shadow-[0_0_18px_-8px_rgba(52,211,153,0.9)]"
+                  >
+                    <Play size={13} strokeWidth={2.5} /> Resume
+                  </motion.button>
+                ) : (
+                  <motion.button
+                    type="button"
+                    whileTap={{ scale: 0.86 }}
+                    whileHover={{ scale: 1.06 }}
+                    aria-label={`Pause ${s.name}`}
+                    title={`Pause ${s.name}`}
+                    onClick={() => setPausingSub(s)}
+                    className="grid h-9 w-9 place-items-center rounded-xl border border-amber-400/20 bg-amber-500/10 text-amber-200 transition-colors hover:bg-amber-500/20 hover:text-white"
+                  >
+                    <Pause size={14} strokeWidth={2.4} />
+                  </motion.button>
+                )}
                 <EditButton label={`Edit ${s.name}`} onClick={() => setEditingSub(s)} />
                 <DeleteButton label={`Delete ${s.name}`} onClick={() => setSelectedSub(s)} />
               </div>
             </div>
           </Card>
+          </div>
         );
       })}
 
@@ -208,6 +249,30 @@ export default function Subscriptions() {
 
       {showModal && <AddSubscriptionModal onClose={() => setShowModal(false)} />}
       {editingSub && <AddSubscriptionModal key={editingSub.id} existing={editingSub} onClose={() => setEditingSub(null)} />}
+      {pausingSub && (
+        <PauseSheet
+          key={pausingSub.id}
+          sub={pausingSub}
+          onClose={() => setPausingSub(null)}
+          onDone={() => {
+            setPausingSub(null);
+            refresh();
+          }}
+        />
+      )}
+      {resumingSub && (
+        <ResumeSheet
+          key={resumingSub.id}
+          sub={resumingSub}
+          onClose={() => setResumingSub(null)}
+          onDone={async () => {
+            setResumingSub(null);
+            // Billing may restart today: record that renewal straight away.
+            await runSubscriptionEngine();
+            refresh();
+          }}
+        />
+      )}
 
       {selectedSub && (
         <Sheet
