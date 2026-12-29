@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { db, type CardEmi } from "../../db/db";
+import EmiDetailSheet from "../emi/EmiDetailSheet";
 import { motion } from "framer-motion";
 import {
   ArrowDownLeft,
@@ -10,6 +12,8 @@ import {
   HandCoins,
   Banknote,
   Trash2,
+  Info,
+  CalendarRange,
 } from "lucide-react";
 import type { BankAccount, CreditCard, Transaction, TransactionType } from "../../db/db";
 import { deleteTransaction, managedBy } from "../../services/transactionService";
@@ -88,6 +92,15 @@ export default function TransactionItem({
   if (t.type === "CREDIT_REPAY" && t.category && t.category !== "Repayment") subtitle = `${t.category} · ${subtitle}`;
 
   const owner = managedBy(t);
+  const [emi, setEmi] = useState<CardEmi | null>(null);
+  const [emiMissing, setEmiMissing] = useState(false);
+  const openEmi = async () => {
+    const plan = t.emiId ? await db.cardEmis.get(t.emiId) : undefined;
+    if (!plan) return setEmiMissing(true);
+    setOpen(false);
+    setEmi(plan);
+  };
+  const emiPartLabel = t.emiPart === "PRINCIPAL" ? "Converted to EMI" : t.emiPart === "INTEREST" ? "Monthly EMI interest" : t.emiPart === "FEE" ? "EMI charge" : undefined;
   const locked = owner !== null;
   const amountTone = meta.sign === "+" ? "text-emerald-300" : meta.sign === "−" ? "text-white" : "text-zinc-300";
 
@@ -142,7 +155,11 @@ export default function TransactionItem({
         size="sm"
         footer={
           locked ? (
-            <p className="text-center text-sm text-zinc-500">{owner === "fd" ? "FD records are managed from the Fixed deposits screen." : "Loan records are managed from the Loans screen."}</p>
+            owner === "emi" ? (
+              <Button block variant="secondary" icon={<CalendarRange size={16} />} onClick={() => void openEmi()}>
+                View EMI details
+              </Button>
+            ) : <p className="text-center text-sm text-zinc-500">{owner === "fd" ? "FD records are managed from the Fixed deposits screen." : "Loan records are managed from the Loans screen."}</p>
           ) : (
             <Button variant="danger" block loading={deleting} icon={<Trash2 size={16} />} onClick={() => void handleDelete()}>
               Delete transaction
@@ -150,7 +167,19 @@ export default function TransactionItem({
           )
         }
       >
-        <div className="py-2 text-center">
+        <div className="relative py-2 text-center">
+          {t.emiId && (
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.88 }}
+              onClick={() => void openEmi()}
+              aria-label="EMI details"
+              title="EMI details"
+              className="absolute right-0 top-1 grid h-9 w-9 place-items-center rounded-full border border-amber-400/30 bg-amber-500/15 text-amber-200 shadow-[0_0_18px_-6px_rgba(251,191,36,0.8)] transition-colors hover:bg-amber-500/25"
+            >
+              <Info size={17} strokeWidth={2.4} />
+            </motion.button>
+          )}
           <p className={`num text-4xl font-semibold tracking-tight ${amountTone}`}>
             {meta.sign}
             {formatINR(t.amount)}
@@ -165,14 +194,24 @@ export default function TransactionItem({
               ...(t.bankAccountId ? [{ label: t.type === "TRANSFER" ? "From" : "Bank", value: bankName(t.bankAccountId) }] : []),
               ...(t.toBankAccountId ? [{ label: "To", value: bankName(t.toBankAccountId) }] : []),
               ...(t.creditCardId ? [{ label: "Card", value: cardName }] : []),
+              ...(emiPartLabel ? [{ label: "EMI part", value: emiPartLabel }] : []),
             ]}
           />
         </div>
         {!locked && <p className="px-1 text-xs text-zinc-500">Deleting removes this record and recalculates balances. This can't be undone.</p>}
+        {emiMissing && <Notice tone="amber">This EMI's plan was removed, so its details aren't available.</Notice>}
         {deleteWarning && (
           <Notice title="Can't delete this">{deleteWarning}</Notice>
         )}
       </Sheet>
+      {emi && (
+        <EmiDetailSheet
+          emi={emi}
+          cardName={cards.find((card) => card.id === emi.creditCardId)?.name}
+          onClose={() => setEmi(null)}
+          onChanged={refresh}
+        />
+      )}
     </>
   );
 }

@@ -66,7 +66,8 @@ export const assertCardCanSpend = async (cardId: string | undefined, amount: num
 const FD_CATEGORIES = new Set(["FD Created", "FD Deduction", "FD Closed Early", "FD Matured"]);
 
 /** Rows owned by an FD or a loan can only be changed from that FD or loan, or their numbers fall out of sync. */
-export const managedBy = (t: Transaction): "fd" | "loan" | null => {
+export const managedBy = (t: Transaction): "fd" | "loan" | "emi" | null => {
+  if (t.emiId) return "emi";
   if (t.loanId || t.type === "LOAN_PAYMENT" || t.type === "LOAN_DISBURSEMENT") return "loan";
   if (t.fdId || t.type === "FD_BOOKED" || (t.category && FD_CATEGORIES.has(t.category) && (t.type === "EXPENSE" || t.type === "INCOME"))) return "fd";
   return null;
@@ -86,6 +87,7 @@ export const deleteTransaction = async (id: string) => {
     const owner = managedBy(t);
     if (owner === "fd") throw new Error("This belongs to a fixed deposit. Delete or close the FD instead.");
     if (owner === "loan") throw new Error("This belongs to a loan. Manage it from the Loans screen.");
+    if (owner === "emi") throw new Error("This belongs to a card EMI. Delete or preclose the EMI from the Cards screen.");
     const all = await db.transactions.toArray();
     const rest = all.filter((x) => x.id !== id);
     for (const accountId of [t.bankAccountId, t.toBankAccountId].filter((x): x is string => Boolean(x))) {

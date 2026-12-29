@@ -5,7 +5,7 @@ import { calculateAvailableLimit, calculateRecommendedLimit, calculateCreditUtil
 import CardFace from "./CardFace";
 import TiltCard from "../ui/TiltCard";
 import { Progress, rise } from "../ui/primitives";
-import { formatCompactINR, formatDate, formatINR } from "../ui/format";
+import { formatCompactINR, formatINR } from "../ui/format";
 
 export default function CreditCardItem({
   id,
@@ -101,10 +101,11 @@ function BillLine({ cycle, onClick }: { cycle: CardCycle; onClick?: () => void }
         ? { tone: "text-rose-200 bg-rose-500/10 border-rose-400/25", icon: <AlertTriangle size={14} />, text: `Bill ${formatINR(cycle.billRemaining)} overdue by ${status.days} day${status.days === 1 ? "" : "s"}` }
         : { tone: "text-emerald-200 bg-emerald-500/10 border-emerald-400/20", icon: <CheckCircle2 size={14} />, text: status.kind === "paid" ? "Bill paid" : "No bill due" };
   return (
-    <button type="button" onClick={onClick} className={`num mt-3 flex w-full items-center gap-2 rounded-xl border px-3 py-2 text-left text-xs font-medium ${line.tone}`}>
-      {line.icon}
-      <span className="flex-1">{line.text}</span>
-      {"nextDue" in status && status.nextDue && <span className="text-[11px] opacity-70">next {formatDate(status.nextDue.getTime(), { day: "numeric", month: "short" })}</span>}
+    <button type="button" onClick={onClick} className={`num mt-3 w-full rounded-xl border px-3 py-2 text-left text-xs font-medium ${line.tone}`}>
+      <span className="flex items-center gap-2">
+        {line.icon}
+        <span className="flex-1">{line.text}</span>
+      </span>
     </button>
   );
 }

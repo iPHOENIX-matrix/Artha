@@ -1,17 +1,19 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { motion } from "framer-motion";
 import { CalendarClock, CalendarCheck2, FileText, Info, Settings2, CheckCircle2, AlertTriangle, Repeat, Layers } from "lucide-react";
-import type { CreditCard, Subscription, Transaction } from "../../db/db";
+import type { CardEmi, CreditCard, Subscription, Transaction } from "../../db/db";
+import { getCardEmis, statementFlows } from "../../services/emiService";
 import Sheet from "../ui/Sheet";
 import CardFace from "./CardFace";
 import { Badge, Button, Progress } from "../ui/primitives";
 import { formatCompactINR, formatDate, formatINR } from "../ui/format";
-import { cardCycle, daysUntil, ordinal } from "../../utils/billingCycle";
+import { cardCycle, daysUntil, emiStatus, ordinal } from "../../utils/billingCycle";
 import { calculateCreditUtilization, startOfMonth } from "../../utils/creditCalculations";
 import { getTransactions } from "../../services/transactionService";
 import { getSubscriptions } from "../../services/subscriptionService";
 import { isPaused } from "../../utils/subscriptionEngine";
 import { useFinanceStore } from "../../store/useFinanceStore";
+import { emiSummary } from "../emi/emiText";
 
 const short = (date: Date) => formatDate(date.getTime(), { day: "numeric", month: "short" });
 const inDays = (days: number) => (days === 0 ? "today" : days === 1 ? "tomorrow" : `in ${days} days`);
@@ -56,17 +58,23 @@ export default function CardInfoSheet({
   const openCardEditor = useFinanceStore((s) => s.openCardEditor);
   const [transactions, setTransactions] = useState<Transaction[] | null>(null);
   const [subs, setSubs] = useState<Subscription[]>([]);
+  const [emis, setEmis] = useState<CardEmi[]>([]);
 
   useEffect(() => {
-    void Promise.all([getTransactions(), getSubscriptions()]).then(([allTransactions, allSubs]) => {
+    void Promise.all([getTransactions(), getSubscriptions(), getCardEmis()]).then(([allTransactions, allSubs, allEmis]) => {
+      setEmis(allEmis.filter((emi) => emi.creditCardId === card.id));
       setTransactions(allTransactions);
       setSubs(allSubs.filter((sub) => sub.paymentSource === "CREDIT" && sub.creditCardId === card.id));
     });
   }, [card.id]);
 
-  const cycle = cardCycle(transactions ?? [], card.id, card.statementDay, card.dueDay);
+  const cycle = cardCycle(transactions ?? [], card.id, card.statementDay, card.dueDay, Date.now(), emis);
+  // An EMI stays listed until everything on it is paid, even after its last installment is billed.
+  const emiRows = transactions
+    ? emis.map((emi) => ({ emi, status: emiStatus(emi, transactions, emis, card.statementDay, card.dueDay) })).filter((row) => row.status.leftToPay > 0.005)
+    : [];
   const monthStart = startOfMonth();
-  const monthSpend = (transactions ?? []).reduce((sum, t) => (t.creditCardId === card.id && t.type === "CREDIT_SPEND" && t.createdAt >= monthStart ? sum + t.amount : sum), 0);
+  const monthSpend = statementFlows(transactions ?? [], emis).reduce((sum, t) => (t.creditCardId === card.id && t.type === "CREDIT_SPEND" && t.createdAt >= monthStart ? sum + t.amount : sum), 0);
   const shared = poolLimit !== undefined;
   const limit = poolLimit ?? card.totalLimit;
   const used = shared ? poolUsed ?? cycle.outstanding : cycle.outstanding;
@@ -199,13 +207,11 @@ export default function CardInfoSheet({
         </Row>
         {card.statementDay !== undefined && (
           <>
-            <Row label="Last statement" hint={cycle.lastStatement ? formatDate(cycle.lastStatement.getTime()) : undefined}>
-              {formatINR(cycle.billed)}
-            </Row>
-            <Row label="Still to pay">{<span className={cycle.billRemaining > 0 ? "text-amber-200" : "text-emerald-300"}>{formatINR(cycle.billRemaining)}</span>}</Row>
-            <Row label="Unbilled" hint="Goes on the next statement">
-              {formatINR(cycle.unbilled)}
-            </Row>
+            {cycle.emiLocked > 0 && (
+              <Row label="EMI still to come" hint="Billed month by month">
+                {formatINR(cycle.emiLocked)}
+              </Row>
+            )}
           </>
         )}
       </Group>
@@ -227,6 +233,23 @@ export default function CardInfoSheet({
           </div>
         </div>
       </Group>
+
+      {emiRows.length > 0 && (
+        <Group title="EMIs on this card" icon={<CalendarClock size={12} />}>
+          {emiRows.map(({ emi, status }) => {
+            return (
+              <Row
+                key={emi.id}
+                label={<span className="line-clamp-1">{emi.title}</span>}
+                hint={emiSummary(status)}
+              >
+                {formatINR(status.leftToPay)}
+                <span className="text-zinc-500"> left</span>
+              </Row>
+            );
+          })}
+        </Group>
+      )}
 
       {subs.length > 0 && (
         <Group title="Charged to this card" icon={<Repeat size={12} />}>

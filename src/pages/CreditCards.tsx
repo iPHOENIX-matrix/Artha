@@ -1,12 +1,17 @@
 import { useEffect, useState } from "react";
-import { Plus, Target, Layers, CreditCard as CardIcon, Pencil } from "lucide-react";
+import { Plus, Target, Layers, CreditCard as CardIcon, Pencil, CalendarRange, ChevronRight } from "lucide-react";
 import { getCreditCards, getMonthlyCreditSpendLimit, setMonthlyCreditSpendLimit, getCreditLimitGroups } from "../services/accountService";
 import CreditCardItem from "../components/credit/CreditCardItem";
 import AddCreditCardModal from "../components/credit/AddCreditCardModal";
 import { useFinanceStore } from "../store/useFinanceStore";
 import { getTransactions } from "../services/transactionService";
 import { calculateMonthPlanUsage, startOfMonth } from "../utils/creditCalculations";
-import type { CreditCard, CreditLimitGroup, Transaction } from "../db/db";
+import type { CardEmi, CreditCard, CreditLimitGroup, Transaction } from "../db/db";
+import { getCardEmis, statementFlows } from "../services/emiService";
+import { emiStatus } from "../utils/billingCycle";
+import EmiDetailSheet from "../components/emi/EmiDetailSheet";
+import { emiSummary } from "../components/emi/emiText";
+import { motion } from "framer-motion";
 import CardInfoSheet from "../components/credit/CardInfoSheet";
 import { cardCycle } from "../utils/billingCycle";
 import Sheet from "../components/ui/Sheet";
@@ -26,13 +31,15 @@ export default function CreditCards() {
   const [planUsage, setPlanUsage] = useState({ spent: 0, repaid: 0, open: 0 });
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [infoCard, setInfoCard] = useState<CreditCard | null>(null);
+  const [emis, setEmis] = useState<CardEmi[]>([]);
+  const [openEmi, setOpenEmi] = useState<CardEmi | null>(null);
 
   const refreshKey = useFinanceStore((s) => s.refreshKey);
   const refresh = useFinanceStore((s) => s.refresh);
 
   useEffect(() => {
     const load = async () => {
-      const [data, limit, limitGroups, transactions] = await Promise.all([getCreditCards(true), getMonthlyCreditSpendLimit(), getCreditLimitGroups(), getTransactions()]);
+      const [data, limit, limitGroups, transactions, cardEmis] = await Promise.all([getCreditCards(true), getMonthlyCreditSpendLimit(), getCreditLimitGroups(), getTransactions(), getCardEmis()]);
       setAllCards(data);
       setCards(data.filter((card) => card.status !== "CLOSED"));
       setMonthlyLimit(limit);
@@ -52,8 +59,9 @@ export default function CreditCards() {
         perCardUsage[card.id] = cardUsed;
         if (card.limitGroupId) usage[card.limitGroupId] = (usage[card.limitGroupId] ?? 0) + cardUsed;
       }
-      setPlanUsage(calculateMonthPlanUsage(transactions, startOfMonth()));
+      setPlanUsage(calculateMonthPlanUsage(statementFlows(transactions, cardEmis), startOfMonth()));
       setTransactions(transactions);
+      setEmis(cardEmis);
       setGroupUsage(usage);
       setCardUsage(perCardUsage);
     };
@@ -75,6 +83,14 @@ export default function CreditCards() {
   const planUse = monthlyLimit ? (planUsage.open / monthlyLimit) * 100 : 0;
   const planRepaid = monthlyLimit ? (planUsage.repaid / monthlyLimit) * 100 : 0;
   const overPlan = monthlyLimit > 0 && planUsage.spent > monthlyLimit;
+
+  // An EMI stays listed until everything on it is paid, even after its last installment is billed.
+  const emiRows = emis
+    .map((emi) => {
+      const card = allCards.find((item) => item.id === emi.creditCardId);
+      return { emi, card, status: emiStatus(emi, transactions, emis, card?.statementDay, card?.dueDay) };
+    })
+    .filter((row) => row.status.leftToPay > 0.005);
 
   return (
     <Stagger className="space-y-5">
@@ -102,7 +118,7 @@ export default function CreditCards() {
           <p className="num mt-1 text-2xl font-semibold tracking-tight">{monthlyLimit ? formatINR(monthlyLimit) : "Not set"}</p>
           <p className="num mt-0.5 text-xs text-zinc-500">
             {formatINR(planUsage.spent, 0)} spent this month
-            {planUsage.repaid > 0 && <span className="text-emerald-300/90"> · {formatINR(planUsage.repaid, 0)} repaid</span>} · {formatCompactINR(totalUsed)} due
+            {planUsage.repaid > 0 && <span className="text-emerald-300/90"> · {formatINR(planUsage.repaid, 0)} repaid</span>} · {formatCompactINR(totalUsed)} outstanding
           </p>
         </div>
         <IconButton label={monthlyLimit ? "Edit monthly plan" : "Set monthly plan"} className="self-start" onClick={() => { setLimitInput(monthlyLimit ? String(monthlyLimit) : ""); setShowLimitModal(true); }}>
@@ -154,12 +170,49 @@ export default function CreditCards() {
               sharedLimit={pool?.totalLimit}
               sharedUsed={pool ? groupUsage[pool.id] ?? 0 : undefined}
               poolName={pool?.name}
-              cycle={cardCycle(transactions, card.id, card.statementDay, card.dueDay)}
+              cycle={cardCycle(transactions, card.id, card.statementDay, card.dueDay, Date.now(), emis)}
               onInfo={() => setInfoCard(card)}
             />
           );
         })}
       </div>
+
+      {emiRows.length > 0 && (
+        <SectionTitle>
+          <span className="inline-flex items-center gap-1.5">Active EMIs</span>
+        </SectionTitle>
+      )}
+      {emiRows.map(({ emi, card, status }) => {
+          const cardName = card?.name;
+          return (
+            <motion.button
+              key={emi.id}
+              type="button"
+              whileTap={{ scale: 0.98 }}
+              onClick={() => setOpenEmi(emi)}
+              className="glass flex w-full items-center gap-3.5 rounded-2xl p-4 text-left"
+            >
+              <span className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl border border-amber-400/20 bg-amber-500/10 text-amber-200">
+                <CalendarRange size={19} />
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-baseline justify-between gap-2">
+                  <p className="truncate text-[15px] font-medium">{emi.title}</p>
+                  <p className="num shrink-0 text-sm font-semibold">
+                    {formatINR(status.leftToPay, 0)}
+                    <span className="text-xs font-normal text-zinc-500"> left</span>
+                  </p>
+                </div>
+                <Progress className="mt-2" height="h-1.5" tone="amber" value={(status.paidCount / status.of) * 100} />
+                <p className="num mt-1.5 truncate text-[11px] text-zinc-500">
+                  {emiSummary(status)}
+                  {cardName ? ` · ${cardName}` : ""}
+                </p>
+              </div>
+              <ChevronRight size={16} className="shrink-0 text-zinc-600" />
+            </motion.button>
+          );
+        })}
 
       {cards.length === 0 && (
         <EmptyState
@@ -174,9 +227,18 @@ export default function CreditCards() {
         />
       )}
 
-      {cards.length > 0 && <p className="px-1 text-center text-xs text-zinc-600">Record card spends and repayments from Home.</p>}
+      {cards.length > 0 && <p className="px-1 text-center text-xs text-zinc-600">Record card spends, EMI purchases and repayments from Home.</p>}
 
       {showModal && <AddCreditCardModal onClose={() => setShowModal(false)} />}
+      {openEmi && (
+        <EmiDetailSheet
+          key={openEmi.id}
+          emi={openEmi}
+          cardName={allCards.find((card) => card.id === openEmi.creditCardId)?.name}
+          onClose={() => setOpenEmi(null)}
+          onChanged={refresh}
+        />
+      )}
       {infoCard &&
         (() => {
           const pool = infoCard.limitGroupId ? groups.find((group) => group.id === infoCard.limitGroupId) : undefined;

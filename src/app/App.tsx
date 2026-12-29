@@ -17,6 +17,7 @@ import Settings from "../pages/Settings";
 import Loans from "../pages/Loans";
 import { useFinanceStore, type Page } from "../store/useFinanceStore";
 import { processDueLoanAutoDebits } from "../services/loanService";
+import { processEmiCharges } from "../services/emiService";
 import { runSubscriptionEngine } from "../utils/subscriptionEngine";
 import LockScreen from "../security/LockScreen";
 import { useLockStore } from "../security/useLockStore";
@@ -48,6 +49,7 @@ function Shell() {
     const runAutomations = async () => {
       await runSubscriptionEngine();
       await processDueLoanAutoDebits();
+      await processEmiCharges();
       useFinanceStore.getState().refresh();
     };
     void runAutomations();
