@@ -13,6 +13,7 @@ import TransferModal from "../components/accounts/TransferModal";
 import SpendModal from "../components/dashboard/SpendModal";
 import TransactionItem from "../components/transactions/TransactionItem";
 import { hasFailedRenewal, isPaused } from "../utils/subscriptionEngine";
+import { getCardEmis, statementFlows } from "../services/emiService";
 import { useLockStore } from "../security/useLockStore";
 import type { BankAccount, CreditCard, Transaction } from "../db/db";
 import AnimatedNumber from "../components/ui/AnimatedNumber";
@@ -61,7 +62,8 @@ export default function Dashboard() {
       // You still owe dues on a closed card, but utilization only compares active cards with active limits.
       setCreditUsed(dues.total);
       setActiveCreditUsed(dues.active);
-      setPlanUsage(calculateMonthPlanUsage(allTransactions, startOfMonth()));
+      // EMI purchases count month by month (each EMI as it is billed), not as one big spend.
+      setPlanUsage(calculateMonthPlanUsage(statementFlows(allTransactions, await getCardEmis()), startOfMonth()));
       setFailedSubs(subs.filter(hasFailedRenewal).map((sub) => sub.name));
       setCreditLimit(calculateTotalCreditLimit(allCards.filter((card) => card.status !== "CLOSED"), limitGroups));
       setPlannedLimit(monthlyLimit);

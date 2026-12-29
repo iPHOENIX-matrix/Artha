@@ -100,6 +100,36 @@ export interface Transaction {
   fdId?: string;
   /** Links an auto-debited renewal to its subscription. */
   subscriptionId?: string;
+  /** Links card EMI rows (the converted amount, monthly interest, fees) to their EMI plan. */
+  emiId?: string;
+  emiPart?: "PRINCIPAL" | "INTEREST" | "FEE";
+  createdAt: number;
+}
+
+/** A card purchase converted to EMI. The schedule is worked out from these terms (see utils/emi.ts). */
+export interface CardEmi {
+  id: string;
+  creditCardId: string;
+  title: string;
+  kind: "NO_COST" | "STANDARD";
+  items: { name: string; amount: number; noCost: boolean }[];
+  purchasedAt: number;
+  listPrice: number;
+  discount: number;
+  /** Amount converted to EMI, blocked on the card limit and released as each EMI is billed. */
+  principal: number;
+  annualRate: number;
+  tenureMonths: number;
+  emi: number;
+  processingFee: number;
+  gstRate: number;
+  /** Billing date of the first EMI, and the day of month later ones are billed on. */
+  firstInstallmentAt: number;
+  billingDay: number;
+  /** EMIs whose interest has been recorded on the card. */
+  chargedCount: number;
+  status: "ACTIVE" | "COMPLETED" | "PRECLOSED";
+  closedAt?: number;
   createdAt: number;
 }
 
@@ -189,6 +219,7 @@ class ArthaDB extends Dexie {
   creditLimitGroups!: Dexie.Table<CreditLimitGroup, string>;
   loans!: Dexie.Table<Loan, string>;
   loanPayments!: Dexie.Table<LoanPayment, string>;
+  cardEmis!: Dexie.Table<CardEmi, string>;
 
   constructor() {
     super("ArthaDB");
@@ -280,6 +311,21 @@ class ArthaDB extends Dexie {
     }).upgrade((transaction) => transaction.table("loans").toCollection().modify((loan: Loan) => {
       loan.autoDebit ??= false;
     }));
+
+    this.version(9).stores({
+      accounts: "id, status",
+      creditCards: "id, status, limitGroupId",
+      creditLimitGroups: "id",
+      transactions: "id, type, category, bankAccountId, toBankAccountId, creditCardId, loanId, createdAt",
+      fds: "id, bankAccountId, status",
+      limits: "id",
+      plans: "id, targetDate, status",
+      planTransactions: "id, planId, bankAccountId",
+      subscriptions: "id, renewalDate",
+      loans: "id, status, bankAccountId",
+      loanPayments: "id, loanId, kind, paidAt, bankAccountId",
+      cardEmis: "id, creditCardId, status",
+    });
   }
 }
 

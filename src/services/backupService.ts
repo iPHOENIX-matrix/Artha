@@ -12,6 +12,7 @@ const TABLES = [
   "subscriptions",
   "loans",
   "loanPayments",
+  "cardEmis",
 ] as const;
 type TableName = (typeof TABLES)[number];
 
@@ -61,6 +62,7 @@ const NUMBER_FIELDS: Partial<Record<TableName, string[]>> = {
   planTransactions: ["amount", "createdAt"],
   subscriptions: ["amount", "renewalDate"],
   loans: ["principalAmount", "annualInterestRate", "tenureMonths", "startDate", "trackingStartedAt", "firstDueDate", "dueDay"],
+  cardEmis: ["principal", "annualRate", "tenureMonths", "emi", "purchasedAt", "firstInstallmentAt", "billingDay", "chargedCount"],
   loanPayments: ["amount", "paidAt", "principalApplied", "interestPaid", "feePaid", "advanceCredit"],
 };
 const TRANSACTION_TYPES = new Set(["INCOME", "EXPENSE", "TRANSFER", "CREDIT_SPEND", "CREDIT_REPAY", "FD_BOOKED", "LOAN_DISBURSEMENT", "LOAN_PAYMENT"]);
